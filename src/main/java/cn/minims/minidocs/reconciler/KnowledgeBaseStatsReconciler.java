@@ -7,6 +7,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Component;
 import run.halo.app.extension.ExtensionClient;
 import run.halo.app.extension.ListOptions;
+import run.halo.app.extension.PageRequestImpl;
 import run.halo.app.extension.controller.Controller;
 import run.halo.app.extension.controller.ControllerBuilder;
 import run.halo.app.extension.controller.Reconciler;
@@ -45,15 +46,16 @@ public class KnowledgeBaseStatsReconciler implements Reconciler<Reconciler.Reque
             .build();
         var count = client.countBy(KnowledgeBaseDoc.class, allDocs);
 
+        // 只需最近一条已发布文档的发布时间：取 1 条即可，避免把全部文档读出来再排序
         var publishedDocs = ListOptions.builder()
             .fieldQuery(and(
                 equal("spec.knowledgeBaseName", kbName),
                 equal("spec.phase", "published")))
             .build();
-        var published = client.listAll(KnowledgeBaseDoc.class, publishedDocs,
-            Sort.by(Sort.Order.desc("spec.publishTime")));
-        var lastPublishTime = published.isEmpty() ? null
-            : published.getFirst().getSpec().getPublishTime();
+        var publishedPage = client.listBy(KnowledgeBaseDoc.class, publishedDocs,
+            PageRequestImpl.of(1, 1, Sort.by(Sort.Order.desc("spec.publishTime"))));
+        var lastPublishTime = publishedPage.getItems().isEmpty() ? null
+            : publishedPage.getItems().getFirst().getSpec().getPublishTime();
 
         client.fetch(KnowledgeBase.class, kbName).ifPresent(kb -> {
             var newCount = Math.toIntExact(count);

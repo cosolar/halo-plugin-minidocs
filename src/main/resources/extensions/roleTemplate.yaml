@@ -38,6 +38,7 @@ rules:
       - "knowledgebases/tree"
       - "knowledgebases/docs"
       - "knowledgebases/docs/publish"
+      - "knowledgebases/docs/publish-all"
       - "knowledgebases/docs/move"
       - "knowledgebases/docs/export"
     verbs: [ "create", "patch", "update", "delete", "deletecollection" ]

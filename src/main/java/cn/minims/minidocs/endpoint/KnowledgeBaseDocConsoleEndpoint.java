@@ -55,6 +55,7 @@ public class KnowledgeBaseDocConsoleEndpoint implements CustomEndpoint {
                 this::updateDoc)
             .DELETE("/knowledgebases/{name}/docs/{docName}", this::deleteDoc)
             .POST("/knowledgebases/{name}/docs/import", this::importDocs)
+            .POST("/knowledgebases/{name}/docs/publish-all", this::publishAllDocs)
             .POST("/knowledgebases/{name}/docs/{docName}/publish", this::publishDoc)
             .POST("/knowledgebases/{name}/docs/{docName}/unpublish", this::unpublishDoc)
             .POST("/knowledgebases/{name}/docs/{docName}/move", accept(MediaType.APPLICATION_JSON),
@@ -206,6 +207,16 @@ public class KnowledgeBaseDocConsoleEndpoint implements CustomEndpoint {
             base = base.substring(0, base.length() - 3);
         }
         return StringUtils.hasText(base) ? base : "未命名文档";
+    }
+
+    /**
+     * 发布知识库下的全部文档（阅读页由前端渲染 Markdown，发布不再需要生成 HTML）。
+     */
+    private Mono<ServerResponse> publishAllDocs(ServerRequest request) {
+        var kbName = request.pathVariable("name");
+        return knowledgeBaseService.requireAccessByName(kbName)
+            .then(docService.publishAll(kbName))
+            .flatMap(result -> ServerResponse.ok().bodyValue(result));
     }
 
     private Mono<ServerResponse> publishDoc(ServerRequest request) {

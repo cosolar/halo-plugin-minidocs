@@ -69,8 +69,7 @@ public class KnowledgeBaseRouter {
      */
     private Mono<ServerResponse> handleShare(ServerRequest request) {
         var token = request.pathVariable("shareToken");
-        var docSlug = request.queryParam("docSlug")
-            .filter(s -> !s.isBlank()).orElse(null);
+        var docSlug = docSlugParam(request);
 
         return knowledgeBaseService.findByShareToken(token)
             .flatMap(kb -> {
@@ -123,8 +122,7 @@ public class KnowledgeBaseRouter {
      */
     private Mono<ServerResponse> handleView(ServerRequest request) {
         var kbSlug = request.pathVariable("kbSlug");
-        var docSlug = request.queryParam("docSlug")
-            .filter(s -> !s.isBlank()).orElse(null);
+        var docSlug = docSlugParam(request);
 
         return resolveLoginUser(request)
             .flatMap(loginUser -> knowledgeBaseService.getBySlugOrName(kbSlug)
@@ -161,6 +159,17 @@ public class KnowledgeBaseRouter {
     }
 
     // ---------------- 渲染辅助 ----------------
+
+    /**
+     * 文档标识查询参数：新链接使用 {@code ?ds=xxx} 更简洁，同时兼容历史
+     * {@code ?docSlug=xxx}（旧收藏、主题模板、外部链接仍可访问）。
+     */
+    private static String docSlugParam(ServerRequest request) {
+        return request.queryParam("ds")
+            .filter(s -> !s.isBlank())
+            .or(() -> request.queryParam("docSlug").filter(s -> !s.isBlank()))
+            .orElse(null);
+    }
 
     private Mono<ServerResponse> renderSharePage(ServerRequest request, String token,
         KnowledgeBase kb, ResolvedShare r, String setCookie) {

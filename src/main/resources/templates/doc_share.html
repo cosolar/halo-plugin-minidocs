@@ -6,7 +6,7 @@
     <title th:text="${gate ? '知识库分享访问' : (knowledgeBase != null and knowledgeBase.spec.displayName != null ? knowledgeBase.spec.displayName + ' - 知识库分享' : '知识库分享')}">知识库分享</title>
     <!-- KaTeX 样式：渲染 cherry-markdown 已生成的公式 HTML（内置 .katex / .katex-display 排版与 KaTeX 字体） -->
     <link rel="stylesheet" th:href="@{/plugins/halo-plugin-minidocs/assets/static/katex/katex.min.css}">
-    <link rel="stylesheet" th:href="@{/plugins/halo-plugin-minidocs/assets/static/doc-page.css(v=1.1.7)}">
+    <link rel="stylesheet" th:href="@{/plugins/halo-plugin-minidocs/assets/static/doc-page.css(v=1.5.4)}">
   </head>
 
   <body>
@@ -109,6 +109,10 @@
                     docTreeFlat=${docTreeFlat},
                     docSlug=${docSlug != null ? docSlug : (docTreeFlat.isEmpty() ? null : docTreeFlat[0].slug)}">
 
+        <!-- 收起后的恢复标签 -->
+        <button class="md-panel-tab md-panel-tab--sb" id="md-sb-show" type="button" title="展开目录">目录</button>
+        <button class="md-panel-tab md-panel-tab--toc" id="md-toc-show" type="button" title="展开大纲">大纲</button>
+
         <!-- 左侧：文档树 -->
         <aside class="md-sb" id="md-sb">
           <div class="md-sb-head md-sb-head--toc">
@@ -134,6 +138,12 @@
                 <polyline points="7 15 12 20 17 15"></polyline>
               </svg>
             </button>
+            <button class="md-sb-foldall" id="md-sb-toggle" type="button" title="收起目录">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                   stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 6 9 12 15 18"></polyline>
+              </svg>
+            </button>
           </div>
 
           <div class="md-sb-search">
@@ -154,7 +164,7 @@
                 <!-- href 输出真实地址：JS 正常时拦截走 AJAX（无刷新切换），
                      JS 未加载 / 新标签打开时仍可访问对应文档。 -->
                 <a class="md-tree-link"
-                   th:href="|?docSlug=${n.slug}|"
+                   th:href="|?ds=${n.slug}|"
                    th:classappend="${docSlug != null and docSlug == n.slug ? 'active' : ''}"
                    th:attr="data-slug=${n.slug},data-name=${n.name},data-title=${n.title}">
                   <span class="md-tree-caret" th:if="${n.dir}" title="展开 / 收起"></span>
@@ -174,8 +184,7 @@
 
         <!-- 中间：正文（容器常驻，无刷新切换时只替换 innerHTML） -->
         <main class="md-main" id="md-main" th:attr="data-doc-slug=${docSlug}">
-          <div class="md-content" id="md-prose"
-               th:utext="${doc != null and doc.spec != null ? doc.spec.content : ''}"></div>
+          <div class="md-content" id="md-prose" data-md-render="pending"></div>
           <div class="md-empty" id="md-empty"
                th:style="${doc != null ? 'display:none' : ''}">该知识库暂无已发布文档。</div>
         </main>
@@ -195,6 +204,12 @@
               <line x1="3" y1="18" x2="3" y2="18"></line>
             </svg>
             <span>目录</span>
+            <button class="md-sb-foldall" id="md-toc-toggle" type="button" title="收起大纲">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                   stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 6 15 12 9 18"></polyline>
+              </svg>
+            </button>
           </div>
           <ul class="md-toc-list" id="md-toc-list"></ul>
         </nav>
@@ -227,8 +242,7 @@
               </svg>
               <span id="md-author" th:text="${doc?.spec?.author}"></span>
             </span>
-          </div>
-          <div class="md-bottom-meta">
+            <span class="sep md-time-sep"></span>
             <span class="md-mi" id="md-mi-create"
                   th:style="${doc?.metadata?.creationTimestamp != null ? '' : 'display:none'}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -253,6 +267,8 @@
               <span id="md-ts-update" class="md-ts" th:attr="data-ts=${doc?.spec?.updateTime}"
                     th:text="${doc?.spec?.updateTime}"></span>
             </span>
+          </div>
+          <div class="md-bottom-meta">
             <button class="md-back-top" type="button" onclick="mdScrollTop()" title="回到顶部">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
                    stroke-linecap="round" stroke-linejoin="round">
@@ -277,7 +293,7 @@
           share: true
         };
       </script>
-      <script th:src="@{/plugins/halo-plugin-minidocs/assets/static/doc-page.js(v=1.3.2)}" defer></script>
+      <script th:src="@{/plugins/halo-plugin-minidocs/assets/static/doc-page.js(v=1.5.7)}" defer></script>
     </th:block>
   </body>
 </html>

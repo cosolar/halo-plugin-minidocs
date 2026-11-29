@@ -8,7 +8,7 @@ group = 'cn.minims.minidocs'
 description = 'A knowledge base plugin for Halo'
 // 唯一版本源：完整 build 时 devtools 的 generatePluginComponentsIdx 会自动把该版本
 // 写入 plugin.yaml 的 spec.version（jar 文件名同样取自该版本）
-version = '1.0.4'
+version = '1.0.5'
 
 repositories {
     mavenCentral()
@@ -51,8 +51,21 @@ tasks.register('processUiResources', Copy) {
     }
 }
 
+// 阅读页渲染器产物（markdown-it / katex / prism / mermaid）拷贝到 static/reader
+tasks.register('processReaderResources', Copy) {
+    from project(':ui').layout.buildDirectory.dir('reader-dist')
+    into layout.buildDirectory.dir('resources/main/static/reader')
+    dependsOn project(':ui').tasks.named('assemble')
+    shouldRunAfter tasks.named('processResources')
+
+    doFirst {
+        delete layout.buildDirectory.dir('resources/main/static/reader')
+    }
+}
+
 tasks.named('classes') {
     dependsOn tasks.named('processUiResources')
+    dependsOn tasks.named('processReaderResources')
 }
 
 halo {

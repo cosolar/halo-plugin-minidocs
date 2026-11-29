@@ -32,6 +32,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 import run.halo.app.extension.ListOptions;
 import run.halo.app.extension.ListResult;
 import run.halo.app.extension.Metadata;
@@ -60,6 +61,9 @@ public class KnowledgeBaseDocService {
 
     public static final String PHASE_DRAFT = "draft";
     public static final String PHASE_PUBLISHED = "published";
+
+    /** 批量发布时并发更新文档的数量：兼顾吞吐与 Halo 存储写压力。 */
+    private static final int BATCH_PUBLISH_CONCURRENCY = 4;
 
     private final ReactiveExtensionClient client;
     private final KnowledgeBaseService knowledgeBaseService;
@@ -175,6 +179,46 @@ public class KnowledgeBaseDocService {
             return client.update(existing)
                 .flatMap(updated -> knowledgeBaseService.touch(kbName).thenReturn(updated));
         });
+    }
+
+    /**
+     * 发布知识库下的全部文档：统一置为已发布并刷新发布时间。
+     *
+     * <p>阅读页由前端实时渲染 Markdown，发布不再需要生成 HTML；并发处理各项，
+     * 单项失败不影响其余项，结束时只刷新一次知识库更新时间。
+     */
+    public Mono<BatchPublishResult> publishAll(String kbName) {
+        var now = Instant.now();
+        return listAll(kbName, null)
+            .flatMap(doc -> publishDoc(doc, now)
+                    .thenReturn("")
+                    .onErrorResume(e -> Mono.just(
+                        doc.getSpec().getTitle() + ": " + e.getMessage())),
+                BATCH_PUBLISH_CONCURRENCY)
+            .collectList()
+            .flatMap(messages -> {
+                var failed = messages.stream()
+                    .filter(m -> m != null && !m.isEmpty())
+                    .toList();
+                return knowledgeBaseService.touch(kbName)
+                    .thenReturn(new BatchPublishResult(messages.size() - failed.size(), failed));
+            });
+    }
+
+    private Mono<Void> publishDoc(KnowledgeBaseDoc doc, Instant now) {
+        var spec = doc.getSpec();
+        spec.setPhase(PHASE_PUBLISHED);
+        spec.setPublishTime(now);
+        spec.setUpdateTime(now);
+        return client.update(doc)
+            .retryWhen(Retry.max(2))
+            .then();
+    }
+
+    /**
+     * 批量发布结果：成功数量与失败明细（{@code 文档名: 失败原因}）。
+     */
+    public record BatchPublishResult(int updated, List<String> failed) {
     }
 
     /**

@@ -89,7 +89,7 @@ fetch('/apis/api.minidocs.halo.run/v1alpha1/knowledgebases/'
 - 服务端做**分享级校验**：
   - 分享已开启（`spec.shareEnabled=true`）且未过期（`spec.shareExpiresAt`），否则返回 `404`；
   - 若设置了访问密码（`spec.sharePassword`），请求需携带通过分享页密码验证后下发的 HttpOnly 访问 cookie，否则返回 `403`（需要访问密码）。
-- 分享页本身（`GET /docs/share/{shareToken}?docSlug=xxx`）由插件直接渲染完整阅读页（`doc_share.html`），无需调用上述 API 即可浏览文档；stats / like 端点供分享页展示访问量与点赞交互使用。
+- 分享页本身（`GET /docs/share/{shareToken}?ds=xxx`）由插件直接渲染完整阅读页（`doc_share.html`），无需调用上述 API 即可浏览文档；stats / like 端点供分享页展示访问量与点赞交互使用。
 - 分享无次数、无人数上限；关闭分享后外链立即失效，重新开启沿用原 `shareToken`（外链地址不变）。
 
 ### 匿名访问说明
@@ -271,7 +271,7 @@ Console API 位于 `console.api.minidocs.halo.run/v1alpha1`，供 Console 前端
 }
 ```
 
-创建文档（`POST /knowledgebases/{name}/docs`）请求体为 `KnowledgeBaseDoc` JSON，`spec.phase` 默认草稿（`draft`）。`spec` 主要字段：`knowledgeBaseName`（必填，所属知识库名）、`title`（必填）、`slug`、`author`、`cover`、`summary`、`raw`（原始 Markdown 文本）、`content`（渲染后的 HTML，由编辑器生成并保存）、`parentName`（父文档名，空为顶级）、`priority`、`tags`、`phase`：
+创建文档（`POST /knowledgebases/{name}/docs`）请求体为 `KnowledgeBaseDoc` JSON，`spec.phase` 默认草稿（`draft`）。`spec` 主要字段：`knowledgeBaseName`（必填，所属知识库名）、`title`（必填）、`slug`、`author`、`cover`、`summary`、`raw`（原始 Markdown 文本，阅读页在浏览器端实时渲染；不再写入 HTML 内容字段）、`parentName`（父文档名，空为顶级）、`priority`、`tags`、`phase`：
 
 ```json
 {

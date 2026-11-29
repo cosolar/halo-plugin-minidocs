@@ -1,17 +1,9 @@
 /* 注意：不得在 :root 上覆盖 --colors-primary 等全局设计变量，以免污染 Halo 原生页面。
    如确需自定义配色，应将变量限定在插件自身页面根节点（如 .knowledge-base-list）。 */
 
-/* 隐藏 cherry-markdown 渲染标题时的锚点链接图标 */
-.cherry-markdown a.anchor {
-  display: none !important;
-}
-
 /*
- * 代码块高亮兜底配色：
- * cherry 官方代码块使用 Prism 输出 .token-* 类，并由根节点 data-codeBlockTheme 控制配色；
- * 但页面若被外部 highlight.js 脚本覆盖（hljs.highlightAll），会把代码块重写成 .hljs-* 类，
- * 而 cherry 主题只给 .token-* 上色，导致代码块纯白。这里按 github-light 风格给 .hljs-* 补色，
- * 同时限定在 cherry 预览容器内，避免影响全局。
+ * 代码块高亮兜底配色（ByteMD 使用 highlight.js，.hljs-* 类）。
+ * 页面若被外部脚本重复高亮，可能丢失主题配色，这里限定在预览容器内兜底。
  */
 .minidocs-preview-theme .hljs {
   background: transparent;

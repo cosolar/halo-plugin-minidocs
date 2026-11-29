@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import {
   Dialog,
@@ -25,19 +25,19 @@ import {
   IconSettings,
   IconSearch,
   IconClose,
-  IconBookRead,
   IconInformation,
   IconList,
+  IconCheckboxCircle,
+  IconEye,
   IconUpload,
 } from "@halo-dev/components";
 import { axiosInstance, consoleApiClient } from "@halo-dev/api-client";
 import { utils } from "@halo-dev/ui-shared";
-// cherry-markdown 完整包体积较大，按需懒加载
+// ByteMD 编辑器体积较大，按需懒加载
 const MarkdownEditor = defineAsyncComponent(
   () => import("../components/MarkdownEditor.vue")
 );
 import { htmlToMarkdown } from "../utils/markdown";
-import { renderMarkdownToHtml } from "../utils/mdRenderer";
 
 interface KnowledgeBase {
   metadata: { name: string; creationTimestamp?: string };
@@ -76,7 +76,6 @@ interface KnowledgeBaseDoc {
     summary?: string;
     updateTime?: string;
     raw?: string;
-    content?: string;
     parentName?: string;
     priority?: number;
     tags?: string[];
@@ -161,6 +160,9 @@ function restoreLayout() {
     if (typeof data.sidebarWidth === "number") {
       sidebarWidth.value = Math.min(600, Math.max(220, data.sidebarWidth));
     }
+    if (typeof data.tocWidth === "number") {
+      tocWidth.value = Math.min(TOC_MAX_WIDTH, Math.max(TOC_MIN_WIDTH, data.tocWidth));
+    }
   } catch { /* ignore */ }
 }
 function persistLayout() {
@@ -168,6 +170,7 @@ function persistLayout() {
     localStorage.setItem(layoutStorageKey(), JSON.stringify({
       expanded: Array.from(expanded.value),
       sidebarWidth: sidebarWidth.value,
+      tocWidth: tocWidth.value,
     }));
   } catch { /* ignore */ }
 }
@@ -224,7 +227,7 @@ function getLocalDraft(docName: string): DraftData | null {
 }
 
 // 离开守卫：有未保存改动时挂起导航，弹确认框
-let pendingLeave: (() => void) | null = null;
+let pendingLeave: ((abort?: boolean) => void) | null = null;
 const leaveModalVisible = ref(false);
 onBeforeRouteLeave((_to, _from, next) => {
   if (!dirty.value) {
@@ -346,11 +349,41 @@ onBeforeUnmount(() => {
   document.body.style.userSelect = "";
 });
 
+// 预览大纲宽度：最小 220px、默认 260px、最大 480px，支持拖拽调整
+const TOC_MIN_WIDTH = 220;
+const TOC_DEFAULT_WIDTH = 260;
+const TOC_MAX_WIDTH = 480;
+const tocWidth = ref(TOC_DEFAULT_WIDTH);
+let tocResizeStartX = 0;
+let tocResizeStartWidth = TOC_DEFAULT_WIDTH;
+function startTocResize(e: PointerEvent) {
+  tocResizeStartX = e.clientX;
+  tocResizeStartWidth = tocWidth.value;
+  window.addEventListener("pointermove", onTocResizeMove);
+  window.addEventListener("pointerup", endTocResize);
+  document.body.style.cursor = "col-resize";
+  document.body.style.userSelect = "none";
+  window.getSelection()?.removeAllRanges();
+  e.preventDefault();
+}
+function onTocResizeMove(e: PointerEvent) {
+  // 大纲在右侧，向左拖动变宽
+  const w = tocResizeStartWidth - (e.clientX - tocResizeStartX);
+  tocWidth.value = Math.min(TOC_MAX_WIDTH, Math.max(TOC_MIN_WIDTH, w));
+}
+function endTocResize() {
+  window.removeEventListener("pointermove", onTocResizeMove);
+  window.removeEventListener("pointerup", endTocResize);
+  document.body.style.cursor = "";
+  document.body.style.userSelect = "";
+  persistLayout();
+}
+
 // 搜索
 const searchKeyword = ref("");
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
-// 编辑 / 预览（默认预览模式，由 cherry 实例在两个视图模型间切换）
+// 编辑 / 预览（默认预览模式，编辑与只读预览由同一份 Markdown 内容驱动）
 const previewMode = ref(true);
 
 // 移动端：侧边栏抽屉开关
@@ -370,7 +403,7 @@ const renameModalVisible = ref(false);
 const renameTitle = ref("");
 const renameTarget = ref<DocTreeNode | null>(null);
 
-// 预览/编辑由编辑器内的同一 cherry 实例在两个视图模型间切换，预览渲染交给 cherry
+// 预览/编辑由 MarkdownEditor 的 model 属性切换，渲染交给 ByteMD
 const currentEditorModel = computed(() => (previewMode.value ? "preview" : "edit"));
 
 // 当前文档路径（知识库名 / 目录 / 文档名）
@@ -451,30 +484,408 @@ const filteredFlattened = computed<FlattenedNode[]>(() => {
   return flattened.value.filter((item) => matched.has(item.node.name));
 });
 
-// 知识库信息统计（从文档树计算）
-const kbStats = computed(() => {
-  let total = 0;
-  let published = 0;
-  let lastUpdate = "";
-  const walk = (nodes: DocTreeNode[]) => {
-    nodes.forEach((node) => {
-      total++;
-      if (node.phase === "published") {
-        published++;
-      }
-      if (node.publishTime && node.publishTime > lastUpdate) {
-        lastUpdate = node.publishTime;
-      }
-      walk(node.children || []);
+// ===== 目录多选 / 批量操作 =====
+const multiSelect = ref(false);
+const multiSelected = ref<Set<string>>(new Set());
+const batchRunning = ref(false);
+
+const allSelected = computed(
+  () =>
+    filteredFlattened.value.length > 0 &&
+    filteredFlattened.value.every((item) => multiSelected.value.has(item.node.name))
+);
+
+function toggleMultiSelect() {
+  multiSelect.value = !multiSelect.value;
+  if (!multiSelect.value) {
+    multiSelected.value = new Set();
+  }
+}
+
+function isMultiSelected(name: string) {
+  return multiSelected.value.has(name);
+}
+
+function toggleSelectNode(node: DocTreeNode) {
+  const next = new Set(multiSelected.value);
+  if (next.has(node.name)) {
+    next.delete(node.name);
+  } else {
+    next.add(node.name);
+  }
+  multiSelected.value = next;
+}
+
+function toggleSelectAll() {
+  if (allSelected.value) {
+    multiSelected.value = new Set();
+    return;
+  }
+  multiSelected.value = new Set(
+    filteredFlattened.value.map((item) => item.node.name)
+  );
+}
+
+// 若同时选中了父子节点，只保留祖先，避免重复请求
+function dropDescendants(names: string[]) {
+  const selectedSet = new Set(names);
+  const parentOf = new Map<string, string | undefined>();
+  const walk = (nodes: DocTreeNode[], parent?: string) => {
+    nodes.forEach((n) => {
+      parentOf.set(n.name, parent ?? n.parentName);
+      if (n.children?.length) walk(n.children, n.name);
     });
   };
   walk(tree.value);
-  return { total, published, lastUpdate };
-});
+  return names.filter((name) => {
+    let parent = parentOf.get(name);
+    while (parent) {
+      if (selectedSet.has(parent)) return false;
+      parent = parentOf.get(parent);
+    }
+    return true;
+  });
+}
+
+async function runBatched(names: string[], task: (name: string) => Promise<unknown>) {
+  const concurrency = Math.min(4, names.length);
+  let cursor = 0;
+  let ok = 0;
+  let fail = 0;
+  const worker = async () => {
+    while (cursor < names.length) {
+      const name = names[cursor++];
+      try {
+        await task(name);
+        ok += 1;
+      } catch {
+        fail += 1;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return { ok, fail };
+}
+
+async function batchPublish() {
+  const names = dropDescendants(Array.from(multiSelected.value));
+  if (!names.length) return;
+  batchRunning.value = true;
+  try {
+    const { ok, fail } = await runBatched(names, (name) =>
+      axiosInstance.post(
+        `${API_PREFIX}/knowledgebases/${kbName}/docs/${name}/publish`
+      )
+    );
+    if (fail) {
+      Toast.warning(`发布完成：成功 ${ok} 篇，失败 ${fail} 篇`);
+    } else {
+      Toast.success(`已发布 ${ok} 篇文档`);
+    }
+    await loadTree();
+    multiSelected.value = new Set();
+  } finally {
+    batchRunning.value = false;
+  }
+}
+
+function batchRemove() {
+  const names = dropDescendants(Array.from(multiSelected.value));
+  if (!names.length) return;
+  Dialog.warning({
+    title: "批量删除文档",
+    description: `确定删除选中的 ${names.length} 篇文档吗？其子文档将一并删除，此操作不可恢复。`,
+    confirmText: "删除",
+    cancelText: "取消",
+    onConfirm: async () => {
+      batchRunning.value = true;
+      try {
+        const { ok, fail } = await runBatched(names, (name) =>
+          axiosInstance.delete(
+            `${API_PREFIX}/knowledgebases/${kbName}/docs/${name}`
+          )
+        );
+        if (fail) {
+          Toast.warning(`删除完成：成功 ${ok} 篇，失败 ${fail} 篇`);
+        } else {
+          Toast.success(`已删除 ${ok} 篇文档`);
+        }
+        if (selected.value && names.includes(selected.value.name)) {
+          selected.value = null;
+          doc.value = null;
+        }
+        await loadTree();
+        multiSelected.value = new Set();
+        if (!tree.value.length) {
+          multiSelect.value = false;
+        }
+      } finally {
+        batchRunning.value = false;
+      }
+    },
+  });
+}
 
 function isExpanded(node: DocTreeNode) {
   return expanded.value.has(node.name);
 }
+
+// ===== 预览模式右侧大纲 =====
+interface TocEntry {
+  index: number;
+  level: number;
+  text: string;
+  depth: number;
+  hasChildren: boolean;
+  /** 最近一层上级标题下标，顶层为 null */
+  parent: number | null;
+}
+
+const editorAreaRef = ref<HTMLElement | null>(null);
+const tocEntries = ref<TocEntry[]>([]);
+const activeTocIndex = ref(-1);
+const collapsedToc = ref<Set<number>>(new Set());
+// 整个大纲面板的收起状态：收起后靠右侧边条点击展开
+const tocCollapsed = ref(false);
+let tocObserver: MutationObserver | null = null;
+let tocScrollSpy: IntersectionObserver | null = null;
+let tocRebuildTimer: ReturnType<typeof setTimeout> | null = null;
+
+const TOC_HEADINGS =
+  ".bytemd-preview .markdown-body h1, .bytemd-preview .markdown-body h2, " +
+  ".bytemd-preview .markdown-body h3, .bytemd-preview .markdown-body h4";
+
+const tocVisible = computed(() => {
+  const result: TocEntry[] = [];
+  let hideDeeperThan: number | null = null;
+  for (const item of tocEntries.value) {
+    if (hideDeeperThan !== null) {
+      if (item.level > hideDeeperThan) continue;
+      hideDeeperThan = null;
+    }
+    result.push(item);
+    if (item.hasChildren && collapsedToc.value.has(item.index)) {
+      hideDeeperThan = item.level;
+    }
+  }
+  return result;
+});
+
+// 层级竖线：每个已展开的父级画一条贯穿其全部可见后代的连续竖线，
+// 避免子级换到更深的缩进列后，上级线条出现断口。
+const TOC_ROW_HEIGHT = 30;
+const tocGuides = computed(() => {
+  const list = tocVisible.value;
+  const guides: { key: number; left: number; top: number; height: number }[] = [];
+  list.forEach((parent, i) => {
+    if (!parent.hasChildren) return;
+    let last = i;
+    for (let j = i + 1; j < list.length; j++) {
+      if (list[j].depth <= parent.depth) break;
+      last = j;
+    }
+    if (last === i) return;
+    guides.push({
+      key: parent.index,
+      // 对齐父级三角形的中心：列表左内边距 8 + 条目内 caret 中心 (16 + depth * 14)
+      left: 24 + parent.depth * 14,
+      top: (i + 1) * TOC_ROW_HEIGHT,
+      height: (last - i) * TOC_ROW_HEIGHT,
+    });
+  });
+  return guides;
+});
+
+function rebuildToc() {
+  const root = editorAreaRef.value;
+  if (!root) return;
+  const headings = Array.from(root.querySelectorAll<HTMLElement>(TOC_HEADINGS));
+  const entries: TocEntry[] = [];
+  const levelStack: { level: number; index: number }[] = [];
+  headings.forEach((el, index) => {
+    const level = Number(el.tagName.substring(1));
+    while (levelStack.length && levelStack[levelStack.length - 1].level >= level) {
+      levelStack.pop();
+    }
+    el.dataset.tocIndex = String(index);
+    entries.push({
+      index,
+      level,
+      text: (el.textContent || "").trim(),
+      depth: levelStack.length,
+      hasChildren: false,
+      parent: levelStack.length ? levelStack[levelStack.length - 1].index : null,
+    });
+    levelStack.push({ level, index });
+  });
+  for (let i = 0; i < entries.length - 1; i++) {
+    if (entries[i + 1].level > entries[i].level) {
+      entries[i].hasChildren = true;
+    }
+  }
+  tocEntries.value = entries;
+  if (activeTocIndex.value < 0 && entries.length) {
+    activeTocIndex.value = 0;
+  }
+  setupTocScrollSpy();
+}
+
+function scheduleRebuildToc() {
+  if (!previewMode.value) return;
+  if (tocRebuildTimer) clearTimeout(tocRebuildTimer);
+  tocRebuildTimer = setTimeout(() => {
+    rebuildToc();
+  }, 200);
+}
+
+/**
+ * 滚动位置跟踪：用 IntersectionObserver 监听正文标题进入预览容器顶部区域，
+ * 比 scroll 事件更可靠（不依赖滚动事件是否被派发）。
+ */
+function setupTocScrollSpy() {
+  const root = editorAreaRef.value;
+  const preview = root?.querySelector<HTMLElement>(".bytemd-preview");
+  if (!preview) return;
+  if (tocScrollSpy) {
+    tocScrollSpy.disconnect();
+    tocScrollSpy = null;
+  }
+  const headings = Array.from(
+    preview.querySelectorAll<HTMLElement>(
+      ".markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4"
+    )
+  );
+  if (!headings.length) return;
+  tocScrollSpy = new IntersectionObserver(
+    (entries) => {
+      const hit = entries
+        .filter((entry) => entry.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+      if (!hit) return;
+      const index = Number((hit.target as HTMLElement).dataset.tocIndex);
+      if (!Number.isNaN(index)) {
+        activeTocIndex.value = index;
+      }
+    },
+    { root: preview, rootMargin: "0px 0px -75% 0px", threshold: 0 }
+  );
+  headings.forEach((heading) => tocScrollSpy?.observe(heading));
+}
+
+function scrollToHeading(index: number) {
+  activeTocIndex.value = index;
+  const root = editorAreaRef.value;
+  const el = root?.querySelector<HTMLElement>(
+    `.bytemd-preview .markdown-body [data-toc-index="${index}"]`
+  );
+  el?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function toggleTocCollapse(index: number) {
+  const next = new Set(collapsedToc.value);
+  if (next.has(index)) {
+    next.delete(index);
+  } else {
+    next.add(index);
+  }
+  collapsedToc.value = next;
+}
+
+/**
+ * 手风琴：只展开当前激活章节的祖先链，其余含子级的分组全部收起。
+ * 滚动或点击跳转到某一章节时触发。
+ */
+function syncTocAccordion(index: number) {
+  const byIndex = new Map(tocEntries.value.map((entry) => [entry.index, entry]));
+  // 当前章节本身（若有子级）与它的整条祖先链保持展开
+  const expandedAncestors = new Set<number>([index]);
+  let current = byIndex.get(index);
+  while (current && current.parent !== null) {
+    expandedAncestors.add(current.parent);
+    current = byIndex.get(current.parent);
+  }
+  const next = new Set<number>();
+  for (const entry of tocEntries.value) {
+    if (entry.hasChildren && !expandedAncestors.has(entry.index)) {
+      next.add(entry.index);
+    }
+  }
+  collapsedToc.value = next;
+}
+
+watch(activeTocIndex, (index) => {
+  if (!previewMode.value || index < 0) return;
+  syncTocAccordion(index);
+});
+
+function startTocObserver() {
+  const root = editorAreaRef.value;
+  if (!root) {
+    setTimeout(startTocObserver, 200);
+    return;
+  }
+  const preview = root.querySelector(".bytemd-preview");
+  if (!preview) {
+    // 编辑器是异步组件，首次渲染时预览容器可能还不存在。
+    // 先观察主区域子树，等预览容器出现后再真正挂载。
+    if (tocObserver) tocObserver.disconnect();
+    tocObserver = new MutationObserver(() => {
+      if (root.querySelector(".bytemd-preview")) {
+        startTocObserver();
+      }
+    });
+    tocObserver.observe(root, { childList: true, subtree: true });
+    return;
+  }
+  if (tocObserver) tocObserver.disconnect();
+  tocObserver = new MutationObserver(() => scheduleRebuildToc());
+  tocObserver.observe(preview, { childList: true, subtree: true });
+  scheduleRebuildToc();
+}
+
+function stopTocObserver() {
+  if (tocObserver) {
+    tocObserver.disconnect();
+    tocObserver = null;
+  }
+  if (tocScrollSpy) {
+    tocScrollSpy.disconnect();
+    tocScrollSpy = null;
+  }
+  tocEntries.value = [];
+  activeTocIndex.value = -1;
+}
+
+watch(previewMode, async (isPreview) => {
+  if (isPreview) {
+    await nextTick();
+    startTocObserver();
+  } else {
+    stopTocObserver();
+  }
+});
+
+// 切换文档后预览内容会被重新渲染，需要重新挂载大纲观察器
+watch(
+  () => doc.value?.metadata?.name,
+  async () => {
+    if (!previewMode.value) return;
+    await nextTick();
+    startTocObserver();
+  }
+);
+
+onBeforeUnmount(() => {
+  stopTocObserver();
+  if (tocRebuildTimer) {
+    clearTimeout(tocRebuildTimer);
+    tocRebuildTimer = null;
+  }
+  window.removeEventListener("pointermove", onTocResizeMove);
+  window.removeEventListener("pointerup", endTocResize);
+  document.body.style.cursor = "";
+  document.body.style.userSelect = "";
+});
 
 function toggleExpand(node: DocTreeNode) {
   if (expanded.value.has(node.name)) {
@@ -841,9 +1252,75 @@ function formatDate(time?: string) {
   return utils.date.format(time, "YYYY-MM-DD");
 }
 
+// ===== 编辑模式自动保存 =====
+// 规则：仅在编辑模式下、内容确有修改（dirty）时自动保存；预览模式不保存。
+let autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let autoSaveHintTimer: ReturnType<typeof setTimeout> | null = null;
+const autoSaveState = ref<"idle" | "pending" | "saving" | "saved">("idle");
+
+function scheduleAutoSave(delay = 1200) {
+  if (previewMode.value || !selected.value || !dirty.value) return;
+  if (autoSaveTimer) clearTimeout(autoSaveTimer);
+  autoSaveState.value = "pending";
+  autoSaveTimer = setTimeout(() => {
+    void runAutoSave();
+  }, delay);
+}
+
+async function runAutoSave(force = false) {
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
+  if ((previewMode.value && !force) || !selected.value) return;
+  if (saving.value) {
+    scheduleAutoSave(800);
+    return;
+  }
+  if (!computeDirty()) {
+    autoSaveState.value = "idle";
+    return;
+  }
+  autoSaveState.value = "saving";
+  try {
+    await saveDoc(true);
+    autoSaveState.value = computeDirty() ? "pending" : "saved";
+    if (computeDirty()) {
+      scheduleAutoSave(600);
+    } else if (autoSaveState.value === "saved") {
+      // “已自动保存”提示 3 秒后自动淡出，避免长期驻留
+      if (autoSaveHintTimer) clearTimeout(autoSaveHintTimer);
+      autoSaveHintTimer = setTimeout(() => {
+        if (autoSaveState.value === "saved") autoSaveState.value = "idle";
+      }, 3000);
+    }
+  } catch (err) {
+    autoSaveState.value = "idle";
+    console.error("自动保存失败", err);
+  }
+}
+
+// 标题变化同样纳入自动保存
+watch(
+  () => docForm.title,
+  () => {
+    if (!selected.value) return;
+    dirty.value = computeDirty();
+    scheduleAutoSave();
+  }
+);
+
+// 从编辑切到预览时，把尚未落盘的改动立即保存一次
+watch(previewMode, (isPreview) => {
+  if (isPreview && dirty.value) {
+    void runAutoSave(true);
+  }
+});
+
 function onMarkdownUpdate(markdown: string) {
   docForm.markdown = markdown;
-  
+  dirty.value = computeDirty();
+  scheduleAutoSave();
 }
 
 function scrollEditorToTop() {
@@ -930,6 +1407,7 @@ async function doSelectDoc(node: DocTreeNode) {
     closeMobileSidebar();
     // 重置未保存标记，并检查是否有本地草稿需要恢复
     dirty.value = false;
+    autoSaveState.value = "idle";
     offerDraftRecovery(node.name, data.spec.raw || "");
   } finally {
     docLoading.value = false;
@@ -942,13 +1420,14 @@ async function refreshSelected() {
   }
 }
 
-async function saveDoc() {
+async function saveDoc(silent = false) {
   if (!selected.value) {
     return;
   }
+  const titleBefore = doc.value?.spec.title || "";
   saving.value = true;
   try {
-    // 从 Markdown 编辑器获取最新内容：以原样 Markdown 保存，并用 cherry 渲染出的 HTML 持久化
+    // 从 Markdown 编辑器获取最新内容：只保存 Markdown 源文，阅读页由前端实时渲染
     const markdown = markdownEditorRef.value?.getContent() || docForm.markdown;
     docForm.markdown = markdown;
     docForm.raw = markdown;
@@ -958,7 +1437,6 @@ async function saveDoc() {
         knowledgeBaseName: kbName,
         title: docForm.title,
         raw: markdown,
-        content: markdownEditorRef.value?.getHtml() || "",
         slug: docForm.slug.trim() || undefined,
         author: docForm.author.trim() || undefined,
         cover: docForm.cover.trim() || undefined,
@@ -972,16 +1450,20 @@ async function saveDoc() {
       `${API_PREFIX}/knowledgebases/${kbName}/docs/${selected.value.name}`,
       payload
     );
-    Toast.success("文档已保存");
-    
+    if (!silent) {
+      Toast.success("文档已保存");
+    }
     // 乐观更新本地 spec，避免保存后 refreshSelected 触发整篇大文档全量重渲染
     if (doc.value) {
       doc.value.spec = payload.spec;
     }
-    await loadTree();
-    // 保存成功：清除本地草稿，重置未保存标记
+    // 标题变化会影响左侧目录显示；静默保存时只有标题变了才刷新目录树
+    if (!silent || docForm.title !== titleBefore) {
+      await loadTree();
+    }
+    // 保存成功：清除本地草稿，按最新内容重新计算未保存标记
     clearDraft(selected.value.name);
-    dirty.value = false;
+    dirty.value = computeDirty();
   } finally {
     saving.value = false;
   }
@@ -993,18 +1475,6 @@ async function publishDoc() {
   if (!currentDoc || !currentName) {
     return;
   }
-  // 校验：正文非空但 content（渲染 HTML）为空时，先用 cherry / mdRenderer 渲染补齐再发布，
-  // 避免导入或旧数据的文档发布后阅读页正文空白
-  const markdown = (
-    markdownEditorRef.value?.getContent() ||
-    docForm.markdown ||
-    currentDoc.spec.raw ||
-    ""
-  ).trim();
-  const emptyContent = !String(currentDoc.spec.content || "").trim();
-  if (markdown && emptyContent) {
-    await renderAndSaveContent(currentDoc, currentName.name, markdown);
-  }
   await axiosInstance.post(
     `${API_PREFIX}/knowledgebases/${kbName}/docs/${currentName.name}/publish`
   );
@@ -1013,41 +1483,6 @@ async function publishDoc() {
     doc.value.spec.phase = "published";
   }
   await loadTree();
-}
-
-/**
- * 用 cherry（编辑器）或 mdRenderer 兜底把 Markdown 渲染为 HTML 并持久化到 content。
- */
-async function renderAndSaveContent(
-  currentDoc: KnowledgeBaseDoc,
-  docName: string,
-  markdown: string
-) {
-  let html = "";
-  try {
-    html = (markdownEditorRef.value?.getHtml() || "").trim();
-  } catch (e) {
-    console.error("获取编辑器 HTML 失败，改用 mdRenderer 渲染", e);
-  }
-  if (!html) {
-    try {
-      html = (await renderMarkdownToHtml(markdown)).trim();
-    } catch (e) {
-      console.error("渲染 Markdown 到 HTML 失败", e);
-      return;
-    }
-  }
-  if (!html) {
-    return;
-  }
-  const payload = { spec: { ...currentDoc.spec, raw: markdown, content: html } };
-  await axiosInstance.put(
-    `${API_PREFIX}/knowledgebases/${kbName}/docs/${docName}`,
-    payload
-  );
-  if (doc.value) {
-    doc.value.spec = payload.spec;
-  }
 }
 
 async function unpublishDoc() {
@@ -1104,7 +1539,6 @@ async function duplicateDoc() {
       title: `${doc.value.spec.title} 副本`,
       slug: doc.value.spec.slug ? `${doc.value.spec.slug}-copy` : undefined,
       raw: doc.value.spec.raw,
-      content: doc.value.spec.content,
       parentName: doc.value.spec.parentName,
       priority: doc.value.spec.priority,
       tags: doc.value.spec.tags,
@@ -1269,7 +1703,6 @@ async function saveSettings() {
         knowledgeBaseName: kbName,
         title: docForm.title,
         raw: markdown,
-        content: markdownEditorRef.value?.getHtml() || "",
         slug: docForm.slug.trim() || undefined,
         author: docForm.author.trim() || undefined,
         cover: docForm.cover.trim() || undefined,
@@ -1479,6 +1912,14 @@ onMounted(async () => {
           <div class="section-header">
             <span class="section-title">文档目录</span>
             <div class="section-actions">
+              <button
+                class="icon-btn"
+                :class="{ 'icon-btn-active': multiSelect }"
+                :title="multiSelect ? '退出多选' : '多选'"
+                @click="toggleMultiSelect"
+              >
+                <IconCheckboxCircle class="h-4 w-4" />
+              </button>
               <button class="icon-btn" title="批量导入 Markdown" @click="openImportModal">
                 <IconUpload class="h-4 w-4" />
               </button>
@@ -1509,6 +1950,33 @@ onMounted(async () => {
             </button>
           </div>
 
+          <!-- 多选批量操作条 -->
+          <div v-if="multiSelect" class="batch-bar">
+            <label class="batch-all" title="全选/取消全选">
+              <input type="checkbox" :checked="allSelected" @change="toggleSelectAll" />
+            </label>
+            <span class="batch-info">已选 {{ multiSelected.size }} 项</span>
+            <div class="batch-actions">
+              <button
+                class="batch-btn publish"
+                :disabled="!multiSelected.size || batchRunning"
+                @click="batchPublish"
+              >
+                发布
+              </button>
+              <button
+                class="batch-btn danger"
+                :disabled="!multiSelected.size || batchRunning"
+                @click="batchRemove"
+              >
+                删除
+              </button>
+              <button class="batch-btn" :disabled="batchRunning" @click="toggleMultiSelect">
+                取消
+              </button>
+            </div>
+          </div>
+
           <div
             class="tree-scroll"
             :class="{
@@ -1530,6 +1998,8 @@ onMounted(async () => {
                   class="tree-node"
                   :class="{
                     selected: selected?.name === item.node.name,
+                    'multi-checked':
+                      multiSelect && isMultiSelected(item.node.name),
                     'dragging-source':
                       dragState.dragging && dragState.fromName === item.node.name,
                     'drop-target':
@@ -1545,16 +2015,40 @@ onMounted(async () => {
                       dragState.targetName === item.node.name &&
                       dragState.position === 'after',
                   }"
-                  :style="{ paddingLeft: `${8 + item.depth * 16}px` }"
-                  draggable="true"
-                  @click="selectDoc(item.node)"
+                  :style="{ paddingLeft: `${6 + item.depth * 20}px` }"
+                  :draggable="!multiSelect"
+                  @click="multiSelect ? toggleSelectNode(item.node) : selectDoc(item.node)"
                   @dragstart="onDragStart($event, item.node)"
                   @dragend="onDragEnd"
                   @dragenter="onDragEnter($event, item.node)"
                   @dragover="onDragOver($event, item.node)"
                   @drop="onDropOnNode($event, item.node)"
                 >
-                  <span class="drag-grip" aria-hidden="true"></span>
+                  <span
+                    v-for="n in item.depth"
+                    :key="'guide-' + n"
+                    class="tree-guide"
+                    :style="{ left: `${14 + (n - 1) * 20}px` }"
+                  ></span>
+                  <span
+                    v-if="multiSelect"
+                    class="multi-check"
+                    :class="{ checked: isMultiSelected(item.node.name) }"
+                  >
+                    <svg
+                      v-if="isMultiSelected(item.node.name)"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                    >
+                      <path
+                        d="M3.5 8.5l3 3 6-6"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </span>
                   <button
                     v-if="hasChildren(item.node)"
                     class="expand-btn"
@@ -1563,7 +2057,6 @@ onMounted(async () => {
                     <IconArrowDown v-if="isExpanded(item.node)" class="h-3.5 w-3.5" />
                     <IconArrowRight v-else class="h-3.5 w-3.5" />
                   </button>
-                  <span v-else class="expand-placeholder"></span>
 
                   <span class="node-icon" :class="hasChildren(item.node) ? 'folder' : 'doc'">
                     <IconFolder v-if="hasChildren(item.node)" />
@@ -1572,7 +2065,7 @@ onMounted(async () => {
 
                   <span class="node-title">{{ item.node.title }}</span>
 
-                  <div class="node-actions" @click.stop>
+                  <div v-if="!multiSelect" class="node-actions" @click.stop>
                     <button
                       class="action-btn"
                       title="新建子文档"
@@ -1599,36 +2092,6 @@ onMounted(async () => {
               </li>
             </ul>
           </div>
-
-          <!-- 底部知识库信息 -->
-          <div class="kb-info">
-            <div class="kb-info-header">
-              <IconBookRead class="h-4 w-4" />
-              <span>知识库信息</span>
-            </div>
-            <div class="kb-info-item">
-              <span>文档数量</span>
-              <span class="value">{{ kbStats.total }}</span>
-            </div>
-            <div class="kb-info-item">
-              <span>权限状态</span>
-              <span class="value">{{
-                kb?.spec?.publicVisible ? "公开" : "私有"
-              }}</span>
-            </div>
-            <div class="kb-info-item">
-              <span>创建人</span>
-              <span class="value">{{ kb?.spec?.creatorName || "-" }}</span>
-            </div>
-            <div class="kb-info-item">
-              <span>创建时间</span>
-              <span class="value">{{
-                formatDate(
-                  kb?.spec?.creationTime || kb?.metadata?.creationTimestamp
-                )
-              }}</span>
-            </div>
-          </div>
         </div>
         <!-- 拖拽把手：调整侧边栏宽度 -->
         <div class="resize-handle" @pointerdown="startResize" title="拖动调整宽度"></div>
@@ -1642,7 +2105,7 @@ onMounted(async () => {
       ></div>
 
       <!-- 主内容区 -->
-      <main class="editor-area">
+      <main class="editor-area" ref="editorAreaRef">
         <VLoading v-if="docLoading" />
         <VEmpty
           v-else-if="!doc"
@@ -1654,18 +2117,26 @@ onMounted(async () => {
           <div class="doc-toolbar">
             <div class="toolbar-left">
               <!-- 视图切换：预览在前，编辑在后 -->
-              <div class="view-toggle">
+              <div class="view-toggle" :class="previewMode ? 'is-preview' : 'is-edit'">
                 <button :class="{ active: previewMode }" @click="previewMode = true">
-                  预览
+                  <IconEye class="toggle-icon" />
+                  <span>预览</span>
                 </button>
                 <button :class="{ active: !previewMode }" @click="previewMode = false">
-                  编辑
+                  <IconRiPencilFill class="toggle-icon" />
+                  <span>编辑</span>
                 </button>
               </div>
             </div>
 
             <div class="toolbar-actions">
-              <VButton type="primary" size="sm" :loading="saving" @click="saveDoc">
+              <VButton
+                v-if="!previewMode"
+                size="sm"
+                class="toolbar-btn-save"
+                :loading="saving"
+                @click="saveDoc()"
+              >
                 <template #icon>
                   <IconSave class="h-4 w-4" />
                 </template>
@@ -1674,6 +2145,7 @@ onMounted(async () => {
               <VButton
                 v-if="doc.spec.phase === 'published'"
                 size="sm"
+                class="toolbar-btn-unpublish"
                 @click="unpublishDoc"
               >
                 <template #icon>
@@ -1684,6 +2156,7 @@ onMounted(async () => {
               <VButton
                 v-else
                 size="sm"
+                class="toolbar-btn-publish"
                 @click="publishDoc"
               >
                 <template #icon>
@@ -1691,25 +2164,25 @@ onMounted(async () => {
                 </template>
                 发布
               </VButton>
-              <VButton size="sm" @click="openMoveModal">
+              <VButton size="sm" class="toolbar-btn-move" @click="openMoveModal">
                 <template #icon>
                   <IconFolder class="h-4 w-4" />
                 </template>
                 移动到
               </VButton>
-              <VButton size="sm" @click="duplicateDoc">
+              <VButton size="sm" class="toolbar-btn-copy" @click="duplicateDoc">
                 <template #icon>
                   <IconClipboardLine class="h-4 w-4" />
                 </template>
                 复制
               </VButton>
-              <VButton size="sm" type="danger" @click="removeDoc">
+              <VButton size="sm" class="toolbar-btn-delete" @click="removeDoc">
                 <template #icon>
                   <IconDeleteBin class="h-4 w-4" />
                 </template>
                 删除
               </VButton>
-              <VButton size="sm" @click="openSettings">
+              <VButton size="sm" class="toolbar-btn-settings" @click="openSettings">
                 <template #icon>
                   <IconSettings class="h-4 w-4" />
                 </template>
@@ -1718,7 +2191,7 @@ onMounted(async () => {
             </div>
           </div>
 
-          <!-- 编辑器：编辑=分屏实时预览，预览=cherry 只读，同一实例切换 -->
+          <!-- 编辑器：编辑=分屏实时预览，预览=ByteMD 只读 -->
           <div class="editor-wrapper">
             <div class="editor-container">
               <MarkdownEditor
@@ -1728,27 +2201,102 @@ onMounted(async () => {
                 @update:content="onMarkdownUpdate"
               />
             </div>
-          </div>
 
-          <!-- 底部状态栏 -->
-          <div class="status-bar">
-            <span class="file-path" :title="docPath">
-              {{ docPath || "未选择文档" }}
-            </span>
-            <div class="status-bar-right">
-              <span class="stat-item">字数 {{ wordCount }}</span>
-              <span class="stat-item">行数 {{ lineCount }}</span>
-              <span class="stat-item hide-mobile">作者 {{ docAuthor }}</span>
-              <span class="stat-item hide-mobile">创建时间 {{ createdTime }}</span>
-              <span class="stat-item hide-mobile">更新时间 {{ updateTime }}</span>
-              <button class="status-btn" title="回到顶部" @click="scrollEditorToTop">
-                <IconArrowUpLine class="h-3.5 w-3.5" />
-                <span>回到顶部</span>
+            <!-- 预览模式右侧大纲 -->
+            <template v-if="previewMode && tocVisible.length">
+              <!-- 收起状态：右侧边条，点击展开 -->
+              <button
+                v-if="tocCollapsed"
+                class="toc-handle"
+                title="展开大纲"
+                @click="tocCollapsed = false"
+              >
+                <IconArrowLeft class="h-3.5 w-3.5" />
+                <span class="toc-handle-text">大纲</span>
               </button>
-            </div>
+              <aside v-else class="toc-panel" :style="{ width: `${tocWidth}px` }">
+                <div
+                  class="toc-resizer"
+                  title="拖动调整大纲宽度"
+                  @pointerdown="startTocResize"
+                ></div>
+                <div class="toc-head">
+                  <IconList class="h-4 w-4" />
+                  <span class="toc-head-title">目录</span>
+                  <button
+                    class="toc-collapse"
+                    title="收起大纲"
+                    @click="tocCollapsed = true"
+                  >
+                    <IconArrowRight class="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div class="toc-list">
+                  <span
+                    v-for="guide in tocGuides"
+                    :key="guide.key"
+                    class="toc-guide"
+                    :style="{
+                      left: `${guide.left}px`,
+                      top: `${guide.top}px`,
+                      height: `${guide.height}px`,
+                    }"
+                  ></span>
+                  <div
+                    v-for="item in tocVisible"
+                    :key="item.index"
+                    class="toc-item"
+                    :class="{ active: activeTocIndex === item.index }"
+                    :style="{ paddingLeft: `${8 + item.depth * 14}px` }"
+                    :title="item.text"
+                    @click="scrollToHeading(item.index)"
+                  >
+                    <button
+                      v-if="item.hasChildren"
+                      class="toc-caret"
+                      @click.stop="toggleTocCollapse(item.index)"
+                    >
+                      <IconArrowDown
+                        v-if="!collapsedToc.has(item.index)"
+                        class="h-3 w-3"
+                      />
+                      <IconArrowRight v-else class="h-3 w-3" />
+                    </button>
+                    <span v-else class="toc-caret-placeholder"></span>
+                    <span class="toc-text">{{ item.text }}</span>
+                  </div>
+                </div>
+              </aside>
+            </template>
           </div>
         </template>
       </main>
+    </div>
+
+    <!-- 底部状态栏：横跨左侧目录与右侧编辑区 -->
+    <div v-if="doc" class="status-bar">
+      <span class="file-path" :title="docPath">
+        {{ docPath || "未选择文档" }}
+      </span>
+      <div class="status-bar-right">
+        <span
+          v-if="!previewMode && autoSaveState === 'saving'"
+          class="stat-item stat-saved"
+        >自动保存中…</span>
+        <span
+          v-else-if="!previewMode && autoSaveState === 'saved'"
+          class="stat-item stat-saved"
+        >已自动保存</span>
+        <span class="stat-item">字数 {{ wordCount }}</span>
+        <span class="stat-item">行数 {{ lineCount }}</span>
+        <span class="stat-item hide-mobile">作者 {{ docAuthor }}</span>
+        <span class="stat-item hide-mobile">创建时间 {{ createdTime }}</span>
+        <span class="stat-item hide-mobile">更新时间 {{ updateTime }}</span>
+        <button class="status-btn" title="回到顶部" @click="scrollEditorToTop">
+          <IconArrowUpLine class="h-3.5 w-3.5" />
+          <span>回到顶部</span>
+        </button>
+      </div>
     </div>
 
     <!-- 右侧文档设置抽屉 -->
@@ -1863,7 +2411,7 @@ onMounted(async () => {
     </transition>
 
     <!-- 移动文档模态框 -->
-    <VModal v-model:visible="moveModalVisible" title="移动文档" :width="480">
+    <VModal v-model:visible="moveModalVisible" title="移动文档" :width="600">
       <div class="move-modal-body">
         <p class="move-modal-tip">选择文档移动到的目标位置：</p>
         <label class="move-option" :class="{ selected: moveParent === '' }">
@@ -1893,7 +2441,7 @@ onMounted(async () => {
     </VModal>
 
     <!-- 未保存离开确认 -->
-    <VModal v-model:visible="leaveModalVisible" title="放弃未保存的更改？" :width="480">
+    <VModal v-model:visible="leaveModalVisible" title="放弃未保存的更改？" :width="560">
       <p class="text-sm text-gray-600">
         当前文档有未保存的修改。离开后内容会保留为本地草稿，稍后进入可恢复。
       </p>
@@ -1906,7 +2454,7 @@ onMounted(async () => {
     </VModal>
 
     <!-- 本地草稿恢复 -->
-    <VModal v-model:visible="recoverModalVisible" title="发现未保存的草稿" :width="480">
+    <VModal v-model:visible="recoverModalVisible" title="发现未保存的草稿" :width="560">
       <p class="text-sm text-gray-600">
         检测到该文档存在本地自动保存的未提交修改
         <span v-if="pendingRecover">（{{ new Date(pendingRecover.updatedAt).toLocaleString() }}）</span>。
@@ -1921,7 +2469,7 @@ onMounted(async () => {
     </VModal>
 
     <!-- 新建文档模态框 -->
-    <VModal v-model:visible="createModalVisible" title="新建文档" :width="480">
+    <VModal v-model:visible="createModalVisible" title="新建文档" :width="600">
       <FormKit
         v-model="createTitle"
         label="文档标题"
@@ -1942,7 +2490,7 @@ onMounted(async () => {
     </VModal>
 
     <!-- 重命名文档模态框 -->
-    <VModal v-model:visible="renameModalVisible" title="重命名文档" :width="480">
+    <VModal v-model:visible="renameModalVisible" title="重命名文档" :width="600">
       <FormKit
         v-model="renameTitle"
         label="文档标题"
@@ -1959,7 +2507,7 @@ onMounted(async () => {
     </VModal>
 
     <!-- 批量导入 Markdown 模态框 -->
-    <VModal v-model:visible="importModalVisible" title="批量导入 Markdown" :width="520">
+    <VModal v-model:visible="importModalVisible" title="批量导入 Markdown" :width="760">
       <div class="import-modal-body">
         <p class="import-modal-tip">选择导入到哪个目录下（设为「顶层」则导入到根目录）：</p>
         <div class="import-parent-list">
@@ -2031,6 +2579,40 @@ onMounted(async () => {
   background: #f5f5f5;
 }
 
+/* Firefox：使用标准属性做细滚动条。
+   放在 @supports 中，避免 Chromium 因设置了 scrollbar-width 而忽略下面的 ::-webkit-scrollbar 细滚动条 */
+@supports not selector(::-webkit-scrollbar) {
+  .kb-detail,
+  .kb-detail :deep(*) {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+  }
+}
+
+/* 细滚动条：确保 BitMD 预览等子组件内的滚动条也最细、低对比度 */
+.kb-detail :deep(*)::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.kb-detail :deep(*)::-webkit-scrollbar-track,
+.kb-detail :deep(*)::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.kb-detail :deep(*)::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.3);
+  border-radius: 9999px;
+}
+
+.kb-detail :deep(*)::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.5);
+}
+
+.kb-detail :deep(*)::-webkit-scrollbar-button {
+  display: none;
+}
+
 /* 隐藏 Halo Pro 的页脚，避免产生页面级滚动条（仅当前页面生效） */
 :global(.main-content__footer) {
   display: none;
@@ -2052,14 +2634,14 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: #f5f5f5;
-  border-right: 1px solid #e8e8e8;
-  /* 折掉任何横向溢出：树内容由 .tree-scroll 内部纵向滚动，边栏自身绝不横向滚动，
-     避免拖拽把手/窄宽度下的内容把边栏底部撑出一条横向滚动条 */
-  overflow-x: hidden;
+  background: #ffffff;
+  border-right: 1px solid #eef1f5;
+  /* 折掉任何溢出：树内容由 .tree-scroll 内部纵向滚动，边栏自身绝不滚动，
+     避免 overflow-x:hidden 导致 overflow-y 被计算成 auto 而多出一条整栏滚动条 */
+  overflow: hidden;
 }
 
-/* 拖拽把手：贴在侧边栏右缘，拖动改变宽度（右侧主区随 flex 自动跟随） */
+/* 拖拽把手：热区保留 8px 便于命中，视觉上只显示 1px 细线（悬停/拖动时出现） */
 .resize-handle {
   position: absolute;
   top: 0;
@@ -2068,12 +2650,23 @@ onMounted(async () => {
   width: 8px;
   cursor: col-resize;
   z-index: 5;
+  background: transparent;
+}
+
+.resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 1px;
+  background: transparent;
   transition: background 0.15s ease;
 }
 
-.resize-handle:hover,
-.resize-handle:active {
-  background: rgba(76, 141, 255, 0.25);
+.resize-handle:hover::after,
+.resize-handle:active::after {
+  background: rgba(76, 141, 255, 0.5);
 }
 
 /* 侧边栏顶部白色 header */
@@ -2138,9 +2731,10 @@ onMounted(async () => {
 }
 
 .kb-title {
-  font-size: 1.0625rem;
-  font-weight: 600;
-  color: #262626;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #0f172a;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2159,13 +2753,29 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.75rem 1rem 0.5rem;
+  padding: 0.875rem 1rem 0.5rem;
 }
 
 .section-title {
-  font-size: 0.8125rem;
-  font-weight: 500;
-  color: #595959;
+  position: relative;
+  padding-left: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #64748b;
+}
+
+.section-title::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 12px;
+  border-radius: 9999px;
+  /* 与 Halo 品牌字标一致的蓝色（#0051b0 → #0b87fd） */
+  background: linear-gradient(180deg, #0b87fd, #0051b0);
 }
 
 .section-actions {
@@ -2179,19 +2789,109 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 1.625rem;
-  height: 1.625rem;
-  color: #8c8c8c;
+  width: 1.75rem;
+  height: 1.75rem;
+  color: #64748b;
   background: transparent;
   border: none;
-  border-radius: 0.375rem;
+  border-radius: 0.5rem;
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .icon-btn:hover {
-  color: #2563eb;
-  background: #eff6ff;
+  color: #0066d6;
+  background: #eef6ff;
+}
+
+.icon-btn-active {
+  color: #0066d6;
+  background: #eef6ff;
+}
+
+/* 多选批量操作条 */
+.batch-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 1rem 0.5rem;
+  padding: 0.375rem 0.5rem;
+  background: #f5faff;
+  border: 1px solid #d6e9ff;
+  border-radius: 0.5rem;
+}
+
+.batch-all {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.batch-all input {
+  width: 0.875rem;
+  height: 0.875rem;
+  accent-color: #0b87fd;
+  cursor: pointer;
+}
+
+.batch-info {
+  flex: 1 1 auto;
+  font-size: 0.75rem;
+  color: #0a55a8;
+  white-space: nowrap;
+}
+
+.batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.batch-btn {
+  height: 1.5rem;
+  padding: 0 0.5rem;
+  font-size: 0.75rem;
+  color: #475569;
+  background: #ffffff;
+  border: 1px solid #dbe4ee;
+  border-radius: 0.375rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.batch-btn:hover:not(:disabled) {
+  color: #0066d6;
+  border-color: #b7dbff;
+  background: #eef6ff;
+}
+
+.batch-btn.publish {
+  color: #ffffff;
+  background: #0b87fd;
+  border-color: #0b87fd;
+}
+
+.batch-btn.publish:hover:not(:disabled) {
+  color: #ffffff;
+  background: #0066d6;
+  border-color: #0066d6;
+}
+
+.batch-btn.danger {
+  color: #dc2626;
+  border-color: #fecaca;
+}
+
+.batch-btn.danger:hover:not(:disabled) {
+  color: #ffffff;
+  background: #ef4444;
+  border-color: #ef4444;
+}
+
+.batch-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* 搜索框 */
@@ -2206,21 +2906,21 @@ onMounted(async () => {
   height: 2.125rem;
   padding: 0 1.875rem 0 2.125rem;
   font-size: 0.8125rem;
-  color: #262626;
+  color: #1f2937;
   background: #ffffff;
-  border: 1px solid #d9d9d9;
-  border-radius: 0.375rem;
+  border: 1px solid #e5e9f2;
+  border-radius: 0.5rem;
   outline: none;
   transition: all 0.2s ease;
 }
 
 .search-box input::placeholder {
-  color: #bfbfbf;
+  color: #a3adba;
 }
 
 .search-box input:focus {
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+  border-color: #7fc1ff;
+  box-shadow: 0 0 0 3px rgba(11, 135, 253, 0.14);
 }
 
 .search-icon {
@@ -2260,22 +2960,26 @@ onMounted(async () => {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 0 0.5rem 0.5rem;
+  padding: 0 0.375rem 0.5rem;
 }
 
 .tree-scroll::-webkit-scrollbar {
-  width: 6px;
+  width: 4px;
 }
 
 .tree-scroll::-webkit-scrollbar-thumb {
-  background: #d9d9d9;
-  border-radius: 3px;
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 9999px;
+}
+
+.tree-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
 }
 
 .tree-list {
   display: flex;
   flex-direction: column;
-  gap: 0.125rem;
+  gap: 1px;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -2297,67 +3001,61 @@ onMounted(async () => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 0.375rem;
-  height: 2.25rem;
+  gap: 0.25rem;
+  height: 1.875rem;
   padding: 0 0.5rem;
   border-radius: 0.5rem;
   cursor: pointer;
-  transition: background 0.15s ease, box-shadow 0.15s ease;
+  transition: background 0.15s ease, box-shadow 0.15s ease, color 0.15s ease;
 }
 
 .tree-node::before {
   content: "";
   position: absolute;
-  top: 0.4375rem;
-  bottom: 0.4375rem;
+  top: 0.375rem;
+  bottom: 0.375rem;
   left: 0.125rem;
-  width: 0.1875rem;
+  width: 3px;
   border-radius: 9999px;
   background: transparent;
   transition: background 0.15s ease;
 }
 
 .tree-node:hover {
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  background: #f5f7f9;
+  box-shadow: none;
 }
 
 .tree-node.selected {
-  background: #eff6ff;
-  box-shadow: inset 0 0 0 1px #bfdbfe;
+  background: #eef6ff;
+  box-shadow: none;
+}
+
+.tree-node.selected:hover {
+  background: #e8f2ff;
 }
 
 .tree-node.selected::before {
-  background: #2563eb;
+  background: transparent;
+}
+
+/* 层级引导线：每个祖先层级一条竖线，形成连续缩进参考 */
+.tree-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: #eceff3;
+  pointer-events: none;
 }
 
 .tree-node.selected .node-title {
-  color: #1d4ed8;
+  color: #0a55a8;
   font-weight: 500;
 }
 
 /* 拖动手柄：网格小圆点 */
-.drag-grip {
-  flex-shrink: 0;
-  width: 0.625rem;
-  height: 1rem;
-  opacity: 0;
-  cursor: grab;
-  background-image: radial-gradient(#c0c4cc 1.1px, transparent 1.2px);
-  background-size: 0.3125rem 0.5rem;
-  background-position: 0 0.0625rem;
-  transition: opacity 0.15s ease;
-  border-radius: 0.25rem;
-}
-
-.tree-node:hover .drag-grip,
-.tree-node.dragging-source .drag-grip {
-  opacity: 1;
-}
-
-.drag-grip:hover {
-  background-color: #eff6ff;
-}
+/* 拖拽提示：拖动该行时整行变淡即可，不再显示拖动手柄图标 */
 
 /* 被拖拽的源节点 */
 .tree-node.dragging-source {
@@ -2411,12 +3109,46 @@ onMounted(async () => {
   background: #eff6ff;
 }
 
+/* 多选勾选框 */
+.multi-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.125rem;
+  color: #ffffff;
+  background: #ffffff;
+  border: 1px solid #d1d9e0;
+  border-radius: 0.25rem;
+  transition: all 0.15s ease;
+}
+
+.multi-check svg {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.multi-check.checked {
+  background: #0b87fd;
+  border-color: #0b87fd;
+}
+
+.tree-node.multi-checked {
+  background: #eef6ff;
+}
+
+.tree-node.multi-checked .node-title {
+  color: #0a55a8;
+}
+
 .expand-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 1.25rem;
-  height: 1.25rem;
+  width: 1rem;
+  height: 1rem;
   flex-shrink: 0;
   color: #8c8c8c;
   background: transparent;
@@ -2430,12 +3162,6 @@ onMounted(async () => {
   background: #f5f5f5;
 }
 
-.expand-placeholder {
-  width: 1.25rem;
-  height: 1.25rem;
-  flex-shrink: 0;
-}
-
 .node-icon {
   display: inline-flex;
   align-items: center;
@@ -2447,18 +3173,30 @@ onMounted(async () => {
 }
 
 .node-icon svg {
-  width: 0.875rem;
-  height: 0.875rem;
+  width: 0.9375rem;
+  height: 0.9375rem;
 }
 
 .node-icon.folder {
-  color: #1d4ed8;
-  background: #dbeafe;
+  color: #0b87fd;
+  background: transparent;
 }
 
 .node-icon.doc {
-  color: #409eff;
-  background: #ecf5ff;
+  color: #3b9dfd;
+  background: transparent;
+}
+
+.tree-node:hover .node-icon.doc,
+.tree-node.selected .node-icon.doc,
+.tree-node.selected .node-icon.folder {
+  color: #0066d6;
+  background: transparent;
+}
+
+.tree-node:hover .node-icon.folder {
+  color: #0066d6;
+  background: transparent;
 }
 
 .node-title {
@@ -2468,7 +3206,7 @@ onMounted(async () => {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 0.8125rem;
-  color: #595959;
+  color: #374151;
 }
 
 .node-actions {
@@ -2497,49 +3235,13 @@ onMounted(async () => {
 }
 
 .action-btn:hover {
-  color: #2563eb;
-  background: #eff6ff;
+  color: #0066d6;
+  background: #eef6ff;
 }
 
 .action-btn.danger:hover {
   color: #ffffff;
   background: #ff4d4f;
-}
-
-/* 知识库信息 */
-.kb-info {
-  flex: 0 0 auto;
-  padding: 0.625rem 1rem 0.75rem;
-  border-top: 1px solid #e8e8e8;
-  background: #fafafa;
-}
-
-.kb-info-header {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: #262626;
-  margin-bottom: 0.375rem;
-}
-
-.kb-info-header :deep(svg) {
-  color: #2563eb;
-}
-
-.kb-info-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.1875rem 0;
-  font-size: 0.75rem;
-  color: #8c8c8c;
-}
-
-.kb-info-item .value {
-  color: #595959;
-  font-weight: 500;
 }
 
 /* ========== 主内容区 ========== */
@@ -2553,6 +3255,13 @@ onMounted(async () => {
   min-height: 0;
   overflow: hidden;
   background: #ffffff;
+}
+
+/* ByteMD 全屏：.editor-area 自身形成层叠上下文（z-index:0），
+   全屏的 .bytemd 再高的 z-index 也出不去，会被左侧文档树（z-index:1）盖住。
+   全屏时把编辑区整体抬到侧栏之上，退出全屏后自动恢复。 */
+.kb-detail:has(.bytemd-fullscreen) .editor-area {
+  z-index: 10;
 }
 
 /* 工具栏行1 */
@@ -2582,11 +3291,84 @@ onMounted(async () => {
   gap: 0.5rem;
 }
 
+/* 操作按钮：统一高度/圆角/低饱和描边，悬停轻微上浮 */
+.toolbar-actions .btn {
+  height: 32px;
+  padding: 0 0.8125rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: #475569;
+  background: #ffffff;
+  border: 1px solid #e6ebf2;
+  border-radius: 0.5rem;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease,
+    box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.toolbar-actions .btn:hover:not(:disabled) {
+  color: #0f172a;
+  background: #f8fafc;
+  border-color: #d8e0ea;
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.08);
+  transform: translateY(-1px);
+}
+
+.toolbar-actions .btn:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+/* 危险操作：背景与其他按钮保持一致，仅文字/图标用红色提示 */
+.toolbar-actions .btn.toolbar-btn-delete {
+  color: #dc2626;
+  background: #ffffff;
+  border-color: #e6ebf2;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.toolbar-actions .btn.toolbar-btn-delete:hover:not(:disabled) {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: #fecaca;
+  box-shadow: 0 3px 8px rgba(239, 68, 68, 0.14);
+}
+
+/* 彩色图标：按操作类型区分 */
+.toolbar-actions .toolbar-btn-save svg {
+  color: #2563eb;
+}
+
+.toolbar-actions .toolbar-btn-publish svg {
+  color: #16a34a;
+}
+
+.toolbar-actions .toolbar-btn-unpublish svg {
+  color: #f59e0b;
+}
+
+.toolbar-actions .toolbar-btn-move svg {
+  color: #0ea5e9;
+}
+
+.toolbar-actions .toolbar-btn-copy svg {
+  color: #8b5cf6;
+}
+
+.toolbar-actions .toolbar-btn-delete svg {
+  color: #ef4444;
+}
+
+.toolbar-actions .toolbar-btn-settings svg {
+  color: #0d9488;
+}
+
 /* 编辑器区域 */
 .editor-wrapper {
+  position: relative;
   flex: 1 1 auto;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   min-height: 0;
   overflow: hidden;
   padding: 0;
@@ -2596,8 +3378,201 @@ onMounted(async () => {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+/* 预览模式右侧大纲 */
+.toc-panel {
+  position: relative;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: #ffffff;
+  border-left: 1px solid #eef1f5;
+}
+
+/* 拖拽把手：热区保留 8px 便于命中，视觉上只显示 1px 细线（悬停/拖动时出现） */
+.toc-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 6;
+  background: transparent;
+}
+
+.toc-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.toc-resizer:hover::after,
+.toc-resizer:active::after {
+  background: rgba(76, 141, 255, 0.5);
+}
+
+.toc-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.75rem 0.875rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.toc-head-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.toc-collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.375rem;
+  height: 1.375rem;
+  color: #94a3b8;
+  background: transparent;
+  border: none;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.toc-collapse:hover {
+  color: #475569;
+  background: #e8eef5;
+}
+
+/* 收起后的右侧边条：悬浮在滚动条之上，点击展开大纲 */
+.toc-handle {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.75rem 0.375rem;
+  color: #64748b;
+  background: #ffffff;
+  border: 1px solid #e8edf3;
+  border-right: none;
+  border-radius: 0.75rem 0 0 0.75rem;
+  box-shadow: -2px 0 10px rgba(15, 23, 42, 0.07);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.toc-handle:hover {
+  color: #0a55a8;
+  background: #f4f9ff;
+}
+
+.toc-handle-text {
+  writing-mode: vertical-rl;
+  letter-spacing: 0.15em;
+}
+
+.toc-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 0.5rem 0.75rem;
+}
+
+/* 层级竖线：由父级起始，贯穿其全部后代，保证不断开 */
+.toc-guide {
+  position: absolute;
+  width: 1px;
+  background: #e5eaf0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.toc-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  /* 固定行高，保证与竖线计算用的 30px 完全一致 */
+  height: 30px;
+  padding-right: 0.5rem;
+  border-radius: 0.375rem;
+  font-size: 0.8125rem;
+  color: #475569;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.toc-item:hover {
+  background: #f5f7f9;
+}
+
+.toc-item.active {
+  color: #0a55a8;
+  background: #eef6ff;
+  font-weight: 500;
+}
+
+.toc-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0.125rem;
+  top: 0.5rem;
+  bottom: 0.5rem;
+  width: 2px;
+  border-radius: 9999px;
+  background: #0b87fd;
+}
+
+.toc-caret,
+.toc-caret-placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1rem;
+  height: 1rem;
+}
+
+.toc-caret {
+  color: #94a3b8;
+  background: transparent;
+  border: none;
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+
+.toc-caret:hover {
+  color: #475569;
+  background: #e8eef5;
+}
+
+.toc-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 底部状态栏 */
@@ -2635,56 +3610,134 @@ onMounted(async () => {
   white-space: nowrap;
 }
 
+.stat-item.stat-saved {
+  color: #0b87fd;
+}
+
 .status-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.1875rem 0.5rem;
+  height: 1.5rem;
+  padding: 0 0.625rem 0 0.5rem;
   font-size: 0.75rem;
-  color: #8c8c8c;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 0.375rem;
+  font-weight: 500;
+  color: #64748b;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: color 0.18s ease, background 0.18s ease,
+    border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.status-btn svg {
+  transition: transform 0.18s ease;
 }
 
 .status-btn:hover {
-  color: #1d4ed8;
-  background: #eff6ff;
-  border-color: #bfdbfe;
+  color: #0066d6;
+  background: #eef6ff;
+  border-color: #b7dbff;
+  box-shadow: 0 2px 6px rgba(11, 135, 253, 0.18);
+}
+
+.status-btn:hover svg {
+  transform: translateY(-1px);
+}
+
+.status-btn:active {
+  transform: translateY(1px);
+  box-shadow: none;
 }
 
 .view-toggle {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
-  padding: 0.1875rem;
-  background: #f5f5f5;
-  border: 1px solid #e8e8e8;
-  border-radius: 0.5rem;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 3px;
+  border-radius: 999px;
+  /* 毛玻璃轨道：半透明蓝调渐变 + 背景模糊 */
+  background: linear-gradient(
+    180deg,
+    rgba(226, 233, 243, 0.9) 0%,
+    rgba(244, 247, 252, 0.75) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  -webkit-backdrop-filter: blur(14px) saturate(180%);
+  backdrop-filter: blur(14px) saturate(180%);
+  /* 轨道内凹：形成凹槽，选中块才会显得凸起 */
+  box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.12),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.9),
+    0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+/* 滑动滑块：磨砂白玻璃，跟随选中项在两段之间平滑移动 */
+.view-toggle::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  box-sizing: border-box;
+  width: calc((100% - 6px) / 2);
+  height: calc(100% - 6px);
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffffff 0%, #f3f6fb 100%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  backdrop-filter: blur(10px) saturate(160%);
+  /* 选中块凸起：中性灰投影 + 顶部高光 + 底部内阴影 */
+  box-shadow: 0 3px 6px rgba(15, 23, 42, 0.18),
+    0 1px 2px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 -1px 2px rgba(15, 23, 42, 0.06);
+  transition: transform 0.3s cubic-bezier(0.34, 1.28, 0.64, 1);
+}
+
+.view-toggle.is-edit::before {
+  transform: translateX(100%);
 }
 
 .view-toggle button {
-  padding: 0.25rem 0.75rem;
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: #595959;
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  width: 3.5rem;
+  height: 100%;
+  padding: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: #64748b;
   background: transparent;
   border: none;
-  border-radius: 0.375rem;
+  border-radius: 999px;
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: color 0.25s ease;
 }
 
-.view-toggle button:hover {
-  color: #262626;
+.view-toggle button:hover:not(.active) {
+  color: #1e293b;
+}
+
+.view-toggle button:focus-visible {
+  outline: 2px solid rgba(47, 111, 237, 0.45);
+  outline-offset: 1px;
 }
 
 .view-toggle button.active {
   color: #1d4ed8;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.view-toggle .toggle-icon {
+  width: 0.8125rem;
+  height: 0.8125rem;
+  flex: 0 0 auto;
 }
 
 /* ========== 设置抽屉 ========== */
@@ -3388,6 +4441,13 @@ onMounted(async () => {
   }
 
   .mobile-drawer-mask {
+    display: none !important;
+  }
+}
+/* 窄屏隐藏右侧大纲，避免挤压正文 */
+@media (max-width: 1100px) {
+  .toc-panel,
+  .toc-handle {
     display: none !important;
   }
 }

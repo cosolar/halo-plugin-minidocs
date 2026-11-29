@@ -61,8 +61,8 @@ function onPaste(event: ClipboardEvent) {
 <template>
   <div class="tag-input-wrapper">
     <label v-if="label" class="tag-input-label">{{ label }}</label>
-    <p v-if="$slots.help || placeholder" class="tag-input-help">
-      <slot name="help">输入后按回车添加，多个标签可用逗号分隔</slot>
+    <p v-if="$slots.help" class="tag-input-help">
+      <slot name="help" />
     </p>
     <div class="tag-input-box">
       <span v-for="tag in modelValue" :key="tag" class="tag-input-chip">

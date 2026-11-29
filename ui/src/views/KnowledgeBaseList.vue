@@ -32,7 +32,6 @@ import { utils } from "@halo-dev/ui-shared";
 import UserSelect from "../components/UserSelect.vue";
 import TagInput from "../components/TagInput.vue";
 import PaginationBar from "../components/PaginationBar.vue";
-import { renderMarkdownToHtml } from "../utils/mdRenderer";
 
 interface Stats {
   total: number;
@@ -238,8 +237,10 @@ function exportTimestamp() {
   )}${p(d.getMinutes())}${p(d.getSeconds())}${p(d.getMilliseconds(), 3)}`;
 }
 
-// 一键发布：用前端 cherry 渲染每篇文档的 raw 生成 HTML 保存，并把未发布的文档转为已发布
+// 一键发布：阅读页由前端实时渲染 Markdown，发布只需把文档状态置为已发布，
+// 不再拉取全文、不再渲染 HTML、也不再逐篇提交。
 const publishing = ref(false);
+
 async function publishSelected() {
   if (!selectedNames.value.length) {
     Toast.warning("请先勾选要发布的知识库");
@@ -250,8 +251,8 @@ async function publishSelected() {
     Dialog.info({
       title: "一键发布",
       description:
-        `将渲染并发布所选 ${names.length} 个知识库下的所有文档：` +
-        "缺少正文的文档会用编辑器渲染补齐 HTML，未发布的文档将转为已发布。确定继续吗？",
+        `将把所选 ${names.length} 个知识库下的所有文档转为已发布：` +
+        "阅读页由前端实时渲染 Markdown，发布时不再生成 HTML。确定继续吗？",
       confirmText: "发布",
       cancelText: "取消",
       onConfirm: () => resolve(true),
@@ -262,51 +263,42 @@ async function publishSelected() {
     return;
   }
   publishing.value = true;
-  let done = 0;
-  let total = 0;
+  let updated = 0;
+  let failed = 0;
   try {
-    for (const kbName of names) {
-      const { data } = await axiosInstance.get(
-        `${API_PREFIX}/knowledgebases/${kbName}/docs`,
-        { params: { page: 1, size: 1000 } }
-      );
-      const docs: Array<{ metadata: any; spec: any }> = data.items || [];
-      total += docs.length;
-      for (const doc of docs) {
-        const spec = doc.spec || {};
-        const hadContent = !!(spec.content && String(spec.content).trim());
-        const needPublish = spec.phase !== "published";
-        // 已发布且有正文的文档无需处理，减少不必要的重渲染
-        if (!needPublish && hadContent) {
-          continue;
+    const results = await Promise.all(
+      names.map(async (kbName) => {
+        try {
+          const { data } = await axiosInstance.post(
+            `${API_PREFIX}/knowledgebases/${kbName}/docs/publish-all`
+          );
+          return {
+            updated: typeof data?.updated === "number" ? data.updated : 0,
+            failed: Array.isArray(data?.failed) ? data.failed.length : 0,
+          };
+        } catch (e) {
+          console.error(`发布知识库 ${kbName} 失败`, e);
+          Toast.error(`知识库 ${kbName} 发布失败`);
+          return { updated: 0, failed: 0 };
         }
-        let content = spec.content || "";
-        if (!hadContent) {
-          try {
-            content = await renderMarkdownToHtml(spec.raw || "");
-          } catch (e) {
-            console.error(`渲染文档 ${doc.metadata?.name} 失败`, e);
-            content = "";
-          }
-        }
-        const payload = { spec: { ...spec, content, phase: "published" } };
-        await axiosInstance.put(
-          `${API_PREFIX}/knowledgebases/${kbName}/docs/${doc.metadata.name}`,
-          payload
-        );
-        done++;
-      }
-    }
+      })
+    );
+    results.forEach((r) => {
+      updated += r.updated;
+      failed += r.failed;
+    });
   } finally {
     publishing.value = false;
   }
   clearSelection();
   await load();
   await loadStats();
-  if (total === 0) {
+  if (failed > 0) {
+    Toast.warning(`发布完成：成功 ${updated} 篇，失败 ${failed} 篇`);
+  } else if (updated === 0) {
     Toast.success("所选知识库下没有需要发布的文档");
   } else {
-    Toast.success(`发布完成：已处理 ${done}/${total} 篇文档`);
+    Toast.success(`发布完成：已发布 ${updated} 篇文档`);
   }
 }
 
@@ -1002,6 +994,7 @@ onBeforeUnmount(() => {
               </template>
               一键发布
             </VButton>
+            <span v-if="publishing" class="text-xs text-gray-500">发布中…</span>
             <VButton size="sm" type="secondary" :loading="exporting" @click="exportSelected">
               <template #icon>
                 <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v10"/><polyline points="7 10 12 15 17 10"/><path d="M4 19h16"/></svg>
@@ -1060,20 +1053,6 @@ onBeforeUnmount(() => {
           </div>
           <div class="toolbar-right">
             <div class="sort-box">
-              <svg
-                class="sort-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.9"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M4 6h16" />
-                <path d="M7 12h10" />
-                <path d="M10 18h4" />
-              </svg>
               <select v-model="sortBy" class="sort-select" @change="load">
                 <option value="updateTime">最近更新</option>
                 <option value="createTime">最近创建</option>
@@ -1462,43 +1441,49 @@ onBeforeUnmount(() => {
     <VModal
       v-model:visible="modalVisible"
       :title="editing ? '编辑知识库' : '新建知识库'"
-      :width="560"
+      :width="880"
     >
-      <div class="flex flex-col gap-4">
-        <FormKit
-          v-model="form.displayName"
-          label="名称"
-          name="displayName"
-          validation="required"
-          placeholder="例如：团队知识库"
-        />
-        <FormKit
-          v-model="form.slug"
-          label="链接别名"
-          name="slug"
-          type="text"
-          placeholder="例如：team-kb（留空由系统自动生成）"
-          help="用于前台访问链接 /docs/view/别名，只能包含字母、数字、连字符和下划线"
-        />
-        <FormKit
-          v-model="form.docMode"
-          label="文档组织模式"
-          name="docMode"
-          type="select"
-          :options="[
-            { label: '父子文档模式（父文档本身可阅读）', value: 'hierarchy' },
-            { label: '目录模式（父文档仅作为目录）', value: 'catalog' },
-          ]"
-          help="目录模式下，阅读页父文档显示为目录，点击目录自动展开并打开其下第一个文档"
-        />
-        <FormKit
-          v-model="form.description"
-          label="描述"
-          type="textarea"
-          name="description"
-          placeholder="一句话介绍这个知识库"
-        />
-        <div class="mb-4">
+      <div class="kb-form-grid">
+        <div class="kb-cell">
+          <label class="kb-cell-label">名称<span class="kb-cell-required">*</span></label>
+          <FormKit
+            v-model="form.displayName"
+            name="displayName"
+            validation="required"
+            placeholder="例如：团队知识库"
+          />
+        </div>
+        <div class="kb-cell">
+          <label class="kb-cell-label">链接别名</label>
+          <FormKit
+            v-model="form.slug"
+            name="slug"
+            type="text"
+            placeholder="例如：java-stackview"
+          />
+        </div>
+        <div class="kb-span-2">
+          <FormKit
+            v-model="form.docMode"
+            label="文档组织模式"
+            name="docMode"
+            type="select"
+            :options="[
+              { label: '父子文档模式（父文档本身可阅读）', value: 'hierarchy' },
+              { label: '目录模式（父文档仅作为目录）', value: 'catalog' },
+            ]"
+          />
+        </div>
+        <div class="kb-span-2">
+          <FormKit
+            v-model="form.description"
+            label="描述"
+            type="textarea"
+            name="description"
+            placeholder="一句话介绍这个知识库"
+          />
+        </div>
+        <div class="kb-span-2">
           <label class="formkit-label block text-sm font-medium text-gray-700">
             封面
           </label>
@@ -1538,13 +1523,8 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <p class="formkit-help mt-1 text-xs text-gray-500">
-            可直接粘贴图片链接，或上传本地图片作为封面。建议用不含文字的纯视觉图（横向比例
-            3:1 左右，主体居中）——标题由卡片单独渲染，图片里再写一遍标题会与卡片标题重复，
-            且可能被封面裁切、无法被搜索
-          </p>
         </div>
-        <div class="mb-4">
+        <div class="kb-span-2">
           <label class="formkit-label block text-sm font-medium text-gray-700">
             图标（logo）
           </label>
@@ -1588,9 +1568,6 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <p class="formkit-help mt-1 text-xs text-gray-500">
-            可直接粘贴图标地址，或上传本地图片。未设置时卡片将显示默认书本图标
-          </p>
         </div>
         <FormKit
           v-model="form.priority"
@@ -1598,27 +1575,23 @@ onBeforeUnmount(() => {
           type="number"
           name="priority"
           min="0"
-          help="数字越小，在列表中选择“优先级”排序时越靠前"
         />
         <TagInput
           v-model="form.tags"
           label="标签"
           placeholder="输入后按回车添加"
         />
-        <div v-if="!form.publicVisible" class="mb-4">
+        <div v-if="!form.publicVisible" class="kb-span-2">
           <label class="formkit-label block text-sm font-medium text-gray-700">
             成员（私有知识库可访问者）
           </label>
-          <p class="formkit-help mt-1 text-xs text-gray-500">
-            勾选可访问该私有知识库的用户；开启公开可见后无需设置
-          </p>
           <UserSelect
             v-model="form.members"
             class="mt-2"
             placeholder="请选择用户"
           />
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 kb-span-2">
           <VSwitch v-model="form.publicVisible" />
           <span class="text-sm">公开可见（未登录用户可阅读公开知识库）</span>
         </div>
@@ -1634,7 +1607,7 @@ onBeforeUnmount(() => {
     <VModal
       v-model:visible="importModalVisible"
       title="导入知识库"
-      :width="560"
+      :width="760"
     >
       <div class="flex flex-col gap-4">
         <p class="text-sm text-gray-600">
@@ -1700,7 +1673,7 @@ onBeforeUnmount(() => {
     <VModal
       v-model:visible="shareModalVisible"
       :title="'分享知识库'"
-      :width="560"
+      :width="720"
     >
       <div class="share-form">
         <div class="share-row share-toggle-row">
@@ -2267,13 +2240,6 @@ onBeforeUnmount(() => {
 .sort-box:focus-within {
   border-color: #93c5fd;
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
-}
-
-.sort-icon {
-  width: 15px;
-  height: 15px;
-  color: #374151;
-  flex-shrink: 0;
 }
 
 .sort-select {
@@ -2982,6 +2948,55 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
+/* 新建/编辑知识库：两列栅格排版 */
+.kb-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 1.5rem;
+  row-gap: 1.125rem;
+  align-items: start;
+}
+
+.kb-form-grid > * {
+  margin-bottom: 0;
+  min-width: 0;
+  align-self: start;
+}
+
+/* 两列字段的自定义标签，保证同一水平线 */
+.kb-cell {
+  display: flex;
+  flex-direction: column;
+  align-self: start;
+  min-width: 0;
+}
+
+.kb-cell-label {
+  display: block;
+  margin-bottom: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+  color: #334155;
+}
+
+.kb-cell-required {
+  margin-left: 2px;
+  color: #ef4444;
+}
+
+.kb-form-grid .kb-span-2 {
+  grid-column: 1 / -1;
+}
+
+/* FormKit 默认有 32rem 的最大宽度，弹窗内放开 */
+.kb-form-grid :deep(.formkit-outer),
+.kb-form-grid :deep(.formkit-inner) {
+  width: 100%;
+  max-width: none;
+  margin-bottom: 0;
+}
+
 :deep(.modal-header) {
   padding: 1rem 1.25rem;
   border-bottom: 1px solid #f3f4f6;
@@ -3002,6 +3017,8 @@ onBeforeUnmount(() => {
   padding: 1rem 1.25rem;
   background: #fafafa;
   border-top: 1px solid #f3f4f6;
+  display: flex;
+  justify-content: flex-end;
 }
 
 /* ========== 入场动画 ========== */
@@ -3068,13 +3085,13 @@ onBeforeUnmount(() => {
 /* ========== 知识库封面上传 ========== */
 .kb-cover-field {
   display: flex;
-  gap: 0.75rem;
+  gap: 0.875rem;
   align-items: flex-start;
-  margin-top: 0.375rem;
+  margin-top: 0.5rem;
 }
 
 .kb-cover-preview {
-  width: 7rem;
+  width: 8.5rem;
   height: 4rem;
   flex-shrink: 0;
   display: flex;
@@ -3100,14 +3117,15 @@ onBeforeUnmount(() => {
 .kb-cover-actions {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 0.375rem;
+  align-items: stretch;
+  flex: 1;
+  min-width: 0;
+  gap: 0.5rem;
 }
 
 .kb-cover-url-input {
-  width: 15rem;
-  max-width: 100%;
-  padding: 0.375rem 0.625rem;
+  width: 100%;
+  padding: 0.4375rem 0.75rem;
   font-size: 0.8125rem;
   color: #374151;
   border: 1px solid #d1d5db;
@@ -3186,9 +3204,25 @@ onBeforeUnmount(() => {
 
 .kb-logo-actions {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.375rem;
+  flex-direction: row;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 0.5rem;
+}
+
+.kb-logo-actions .kb-cover-url-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.kb-logo-actions .kb-cover-btn-row {
+  flex-shrink: 0;
+}
+
+/* 封面/图标区的说明文字限制行宽，避免拉满整行 */
+.kb-form-grid .formkit-help {
+  max-width: 52rem;
 }
 
 /* ========== 导入知识库预览 ========== */

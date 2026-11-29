@@ -8,8 +8,8 @@
 
    文档切换策略（核心）：点击目录树节点 -> fetch 拉文档内容 -> 更新 #md-prose / 底部信息 /
    右侧大纲 -> history.pushState 更新 URL，全程不重新加载页面，因此左侧目录树的展开状态、
-   滚动位置、搜索词都原样保留。JSON 接口异常时降级抓取本页 HTML 片段；彻底失败时只提示
-   错误、保持当前页，绝不触发 location 导航。
+   滚动位置、搜索词都原样保留。正文不内嵌进 HTML，首屏与切换都走公开 JSON 接口拉取
+   Markdown 源码后再渲染；失败时只提示错误、保持当前页，绝不触发 location 导航。
 
    代码块高亮注意事项：halo-plugin-shiki 是前端 shiki-code Web Component，只在整页加载与
    pjax:complete 事件时扫描代码块。无刷新替换正文后必须派发该事件，否则新插入的代码块会
@@ -21,6 +21,11 @@
   var IS_CATALOG = !!CONF.isCatalog;
   var API_BASE = CONF.apiBase || '';
   var KB_NAME = CONF.kbName || '';
+
+  // 阅读位置完全由快照恢复，关闭浏览器自带的滚动恢复，避免两者互相覆盖
+  try {
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  } catch (e) {}
 
   // ===== DOM 引用（脚本 defer，DOM 已解析完成） =====
   var mainEl = document.getElementById('md-main');
@@ -60,16 +65,36 @@
     var el = document.getElementById(id);
     return el ? (el.textContent || '') : '';
   }
+  // URL 里的文档参数统一使用 ?ds=，历史 ?docSlug= 仍可识别
+  function getUrlDocSlug() {
+    try {
+      var u = new URL(location.href);
+      return u.searchParams.get('ds') || u.searchParams.get('docSlug') || '';
+    } catch (e) {
+      return '';
+    }
+  }
   function urlFor(slug) {
-    // 保留当前路径与其它查询参数（分享链路可能带额外参数），只替换 docSlug，并清掉旧锚点
+    // 保留当前路径与其它查询参数（分享链路可能带额外参数），只替换文档参数，并清掉旧锚点
     var u = new URL(location.href);
-    u.searchParams.set('docSlug', slug);
+    u.searchParams.set('ds', slug);
+    u.searchParams.delete('docSlug');
     u.hash = '';
     return u.pathname + u.search;
   }
+  // 目录模式：默认落到第一个目录下的第一篇文章；扁平模式沿用第一篇
   function defaultSlug() {
-    var a = document.querySelector('.md-tree a.md-tree-link');
-    return a ? (a.dataset.slug || a.dataset.name || '') : '';
+    if (!IS_CATALOG) {
+      var a = document.querySelector('.md-tree a.md-tree-link');
+      return a ? (a.dataset.slug || a.dataset.name || '') : '';
+    }
+    var dirs = document.querySelectorAll('.md-tree li.md-has-child');
+    for (var i = 0; i < dirs.length; i++) {
+      var leaf = firstLeafUnder(dirs[i].dataset.slug || '');
+      if (leaf) return leaf;
+    }
+    var leafA = document.querySelector('.md-tree li.md-leaf a.md-tree-link');
+    return leafA ? (leafA.dataset.slug || leafA.dataset.name || '') : '';
   }
   function formatDateTime(iso) {
     if (!iso) return '';
@@ -243,6 +268,100 @@
     });
   }
 
+  // ===== 阅读快照：记住上次阅读的文档与滚动位置，刷新后自动恢复 =====
+  // 按知识库 / 分享链接隔离，存 localStorage，跨刷新、跨标签页均可恢复。
+  var SNAP_KEY = 'minidocs:read:' + (API_BASE || location.pathname);
+  var snapshot = (function () {
+    try {
+      var raw = localStorage.getItem(SNAP_KEY);
+      var obj = raw ? JSON.parse(raw) : null;
+      if (obj && typeof obj === 'object') {
+        if (!obj.pos || typeof obj.pos !== 'object') obj.pos = {};
+        return obj;
+      }
+    } catch (e) {}
+    return { last: '', pos: {} };
+  })();
+
+  function saveSnapshot() {
+    try {
+      var keys = Object.keys(snapshot.pos);
+      if (keys.length > 300) {
+        keys.slice(0, keys.length - 300).forEach(function (k) { delete snapshot.pos[k]; });
+      }
+      localStorage.setItem(SNAP_KEY, JSON.stringify(snapshot));
+    } catch (e) {}
+  }
+
+  function getScroller() {
+    if (mainEl && mainEl.scrollHeight > mainEl.clientHeight + 2) return mainEl;
+    return null;
+  }
+  function readScrollY() {
+    var sc = getScroller();
+    if (sc) return sc.scrollTop || 0;
+    return window.pageYOffset || document.documentElement.scrollTop || 0;
+  }
+  function scrollToY(y) {
+    var sc = getScroller();
+    if (sc) sc.scrollTop = y;
+    else window.scrollTo(0, y);
+  }
+
+  // 恢复快照过程中不要用当前滚动值覆盖已保存的位置
+  var restoringSlug = '';
+  var rememberTimer = null;
+  function rememberScroll() {
+    if (!currentSlug || currentSlug === restoringSlug) return;
+    snapshot.last = currentSlug;
+    snapshot.pos[currentSlug] = Math.round(readScrollY());
+    saveSnapshot();
+  }
+  function scheduleRemember() {
+    if (rememberTimer) clearTimeout(rememberTimer);
+    rememberTimer = setTimeout(rememberScroll, 160);
+  }
+  window.addEventListener('pagehide', rememberScroll);
+  window.addEventListener('beforeunload', rememberScroll);
+
+  // ===== 目录树节点工具（目录模式：目录只展开，不可阅读） =====
+  function slugOfLink(a) { return a ? (a.dataset.slug || a.dataset.name || '') : ''; }
+  function isDirLi(li) { return !!li && li.classList.contains('md-has-child'); }
+  // 扁平树按先序排列：取某目录下的第一个叶子节点
+  function firstLeafUnder(dirSlug) {
+    if (!dirSlug) return '';
+    var lis = document.querySelectorAll('.md-tree li.md-leaf');
+    for (var i = 0; i < lis.length; i++) {
+      var slug = lis[i].dataset.slug || '';
+      if (!slug || slug === dirSlug) continue;
+      var parts = (lis[i].dataset.ancestors || '').split(' ').filter(Boolean);
+      if (parts.indexOf(dirSlug) !== -1) return slug;
+    }
+    return '';
+  }
+  // 目录模式下的目录节点解析为其下第一篇文章；未知 / 已删除的 slug 返回空
+  function resolveReadable(slug) {
+    if (!slug) return '';
+    var li = findLi(slug);
+    if (!li) return '';
+    if (!IS_CATALOG || !isDirLi(li)) return slug;
+    return firstLeafUnder(slug);
+  }
+  function firstArticleSlug() {
+    if (!IS_CATALOG) {
+      var first = document.querySelector('.md-tree a.md-tree-link');
+      return slugOfLink(first);
+    }
+    var lis = document.querySelectorAll('.md-tree li');
+    for (var i = 0; i < lis.length; i++) {
+      if (!lis[i].classList.contains('md-has-child')) continue;
+      var leaf = firstLeafUnder(lis[i].dataset.slug || '');
+      if (leaf) return leaf;
+    }
+    var leafA = document.querySelector('.md-tree li.md-leaf a.md-tree-link');
+    return slugOfLink(leafA);
+  }
+
   // ===== 文档无刷新切换 =====
   var currentSlug = (function () {
     var a = document.querySelector('.md-tree-link.active');
@@ -254,19 +373,64 @@
   var reqSeq = 0;
   var abortCtrl = null;
 
-  // 首屏内容直接入缓存，避免点回当前文档时重复请求
-  (function cacheFirstScreen() {
-    if (!currentSlug || !prose || docCache[currentSlug]) return;
-    // 首屏没有正文时不要缓存空内容，否则点回来会一直空白而不重新请求
-    if (emptyEl && emptyEl.style.display !== 'none') return;
-    var a = document.querySelector('.md-tree-link.active');
-    docCache[currentSlug] = {
-      title: a ? (a.getAttribute('data-title') || '') : '',
-      content: prose.innerHTML,
-      author: elText('md-author'),
-      creationTime: tsOf('md-ts-create'),
-      updateTime: tsOf('md-ts-update')
-    };
+  // 阅读页渲染器（markdown-it）按需加载：体积小，且仅在需要渲染正文时下载
+  // READER_VERSION 必须与 ui/src/reader/md.ts 的 RENDER_VERSION 同步递增，用于刷新浏览器缓存
+  var READER_VERSION = '12';
+  var READER_URL = '/plugins/halo-plugin-minidocs/assets/static/reader/reader.js?v='
+    + READER_VERSION;
+  var readerPromise = null;
+  function loadReader() {
+    if (!readerPromise) {
+      readerPromise = import(READER_URL).then(function () {
+        return window.MDReader || null;
+      }).catch(function (e) {
+        console.error('[minidocs] 阅读页渲染器加载失败，降级显示源码', e);
+        return null;
+      });
+    }
+    return readerPromise;
+  }
+
+  // 把 Markdown 源码渲染进正文容器；渲染器不可用时降级为纯文本，避免白屏
+  function renderMarkdownInto(el, raw) {
+    if (!el) return Promise.resolve();
+    return loadReader().then(function (reader) {
+      if (!reader) {
+        el.textContent = raw || '';
+        return null;
+      }
+      return reader.mount(el, raw || '');
+    });
+  }
+
+  // 首次进入的文档选择（优先级）：
+  //   1) URL 指定的文档（目录模式下目录会解析为其下第一篇文章）
+  //   2) 上次阅读快照
+  //   3) 目录模式下第一个目录的第一篇文章
+  var bootRestore = false;
+  var initialSlug = (function () {
+    var fromUrl = resolveReadable(getUrlDocSlug());
+    if (fromUrl) {
+      bootRestore = typeof snapshot.pos[fromUrl] === 'number';
+      return fromUrl;
+    }
+    var fromSnap = resolveReadable(snapshot.last || '');
+    if (fromSnap) {
+      bootRestore = typeof snapshot.pos[fromSnap] === 'number';
+      return fromSnap;
+    }
+    return firstArticleSlug();
+  })();
+
+  (function renderFirstScreen() {
+    if (!prose || !initialSlug) {
+      return;
+    }
+    if (emptyEl) emptyEl.style.display = 'none';
+    // 服务端默认选中的可能是目录节点，先清掉选中态，正文加载后再标记真正的文章
+    var serverActive = document.querySelector('.md-tree-link.active');
+    if (serverActive) serverActive.classList.remove('active');
+    switchDoc(initialSlug, { replace: true, force: true, restore: bootRestore });
   })();
 
   function normalizeDoc(data) {
@@ -274,8 +438,8 @@
     var meta = (data && data.metadata) || {};
     return {
       title: (data && data.title) || spec.title || '',
-      content: data && data.content != null ? data.content
-        : (spec.content != null ? spec.content : ''),
+      raw: data && data.raw != null ? data.raw
+        : (spec.raw != null ? spec.raw : ''),
       author: (data && data.author) || spec.author || '',
       creationTime: (data && data.creationTime) || meta.creationTimestamp || '',
       updateTime: (data && data.updateTime) || spec.updateTime || ''
@@ -297,39 +461,11 @@
       }
       return r.json();
     }).then(function (data) {
-      var hasContent = !!data && (
-        Object.prototype.hasOwnProperty.call(data, 'content')
-        || (data.spec && Object.prototype.hasOwnProperty.call(data.spec, 'content')));
-      if (!hasContent) throw new Error('unexpected doc payload');
+      var hasRaw = !!data && (
+        Object.prototype.hasOwnProperty.call(data, 'raw')
+        || (data.spec && Object.prototype.hasOwnProperty.call(data.spec, 'raw')));
+      if (!hasRaw) throw new Error('unexpected doc payload');
       return normalizeDoc(data);
-    });
-  }
-
-  // 降级数据源：抓取本页 HTML，用 DOMParser 取出正文片段。
-  // 仍是 XHR（浏览器不刷新、目录树展开状态不丢），可覆盖 JSON 接口鉴权 / 路径异常等场景。
-  function fetchDocHtml(slug, signal) {
-    return fetch(urlFor(slug), {
-      credentials: 'include',
-      headers: { 'Accept': 'text/html,application/xhtml+xml' },
-      signal: signal
-    }).then(function (r) {
-      if (!r.ok) throw new Error('doc page http ' + r.status);
-      return r.text();
-    }).then(function (html) {
-      var dom = new DOMParser().parseFromString(html, 'text/html');
-      var p = dom.getElementById('md-prose');
-      if (!p) throw new Error('doc page has no prose (gate or error page)');
-      var a = dom.querySelector('.md-tree-link.active');
-      var cTs = dom.getElementById('md-ts-create');
-      var uTs = dom.getElementById('md-ts-update');
-      return {
-        title: a ? (a.getAttribute('data-title') || '') : '',
-        content: p.innerHTML,
-        author: dom.getElementById('md-author')
-          ? dom.getElementById('md-author').textContent : '',
-        creationTime: cTs ? (cTs.getAttribute('data-ts') || '') : '',
-        updateTime: uTs ? (uTs.getAttribute('data-ts') || '') : ''
-      };
     });
   }
 
@@ -339,7 +475,7 @@
   function syncUrl(slug, opts) {
     var same = false;
     try {
-      same = new URL(location.href).searchParams.get('docSlug') === slug;
+      same = getUrlDocSlug() === slug;
     } catch (e) {}
     var url = urlFor(slug);
     if (opts && opts.replace) {
@@ -368,6 +504,8 @@
       syncUrl(slug, opts);
       return;
     }
+    // 记录离开前当前文档的阅读位置；启动恢复时跳过，避免覆盖已保存的快照
+    if (!opts.restore) rememberScroll();
 
     var seq = ++reqSeq;
     if (abortCtrl) { try { abortCtrl.abort(); } catch (e) {} }
@@ -375,21 +513,16 @@
     var signal = abortCtrl ? abortCtrl.signal : undefined;
 
     setLoading(true);
-    // 优先 JSON 接口（轻量），失败时降级抓取本页 HTML 片段
+    // 统一走公开 JSON 接口拉取 Markdown 源码（首屏与无刷新切换同一条路径）
     var task = docCache[slug]
       ? Promise.resolve(docCache[slug])
-      : fetchDocJson(slug, signal).catch(function (err) {
-          // 快速连点导致旧请求被取消时，直接丢弃，不要再发降级请求
-          if (err && err.name === 'AbortError') throw err;
-          console.warn('[minidocs] 文档 JSON 接口不可用，降级抓取本页 HTML：', err);
-          return fetchDocHtml(slug, signal);
-        });
+      : fetchDocJson(slug, signal);
 
     return task.then(function (data) {
       if (seq !== reqSeq) return; // 已被后续点击取代，丢弃过期响应
       docCache[slug] = data;
       currentSlug = slug;
-      applyDoc(data, slug);
+      applyDoc(data, slug, opts);
       syncUrl(slug, opts);
       // 与主题一致：URL 更新后再通知 shiki 重新高亮新插入的代码块
       notifyContentRendered();
@@ -403,11 +536,60 @@
     });
   }
 
+  // 正文渲染完成后：首次进入恢复快照位置，普通切换回到顶部。
+  // 图片 / mermaid 异步渲染会改变高度，因此做几次渐进校正，用户一旦操作立刻停止。
+  function applyScrollAfterRender(slug, opts) {
+    if (!opts.restore) {
+      scrollToY(0);
+      return;
+    }
+    var hash = '';
+    try { hash = location.hash || ''; } catch (e) {}
+    if (hash.length > 1) {
+      var anchor = document.getElementById(hash.slice(1));
+      if (anchor) {
+        anchor.scrollIntoView({ block: 'start' });
+        return;
+      }
+    }
+    var y = snapshot.pos[slug];
+    if (typeof y !== 'number' || y <= 0) {
+      scrollToY(0);
+      return;
+    }
+    restoringSlug = slug;
+    var stop = false;
+    function finish() {
+      if (restoringSlug === slug) restoringSlug = '';
+    }
+    function cancel() { stop = true; finish(); }
+    ['wheel', 'pointerdown', 'keydown', 'touchstart'].forEach(function (ev) {
+      window.addEventListener(ev, cancel, { passive: true, once: true });
+    });
+    [0, 150, 500, 1200, 2000].forEach(function (ms, idx, arr) {
+      setTimeout(function () {
+        if (stop || currentSlug !== slug) { finish(); return; }
+        scrollToY(y);
+        if (idx === arr.length - 1) finish();
+      }, ms);
+    });
+  }
+
   // 将文档数据应用到页面（只改正文/选中态/底栏/大纲，不重置目录树折叠状态）
-  function applyDoc(d, slug) {
+  function applyDoc(d, slug, opts) {
+    opts = opts || {};
+    var raw = d.raw || '';
+    snapshot.last = slug;
+    saveSnapshot();
     if (prose) {
-      prose.innerHTML = d.content || '';
-      if (emptyEl) emptyEl.style.display = d.content ? 'none' : '';
+      if (emptyEl) emptyEl.style.display = raw ? 'none' : '';
+      renderMarkdownInto(prose, raw).then(function () {
+        try { enhanceProse(); } catch (e) {
+          console.warn('[minidocs] enhanceProse failed', e);
+        }
+        notifyContentRendered();
+        applyScrollAfterRender(slug, opts);
+      });
     }
 
     var prev = document.querySelector('.md-tree-link.active');
@@ -419,11 +601,6 @@
       expandAncestorsOf(li);
     }
     refreshTree();
-
-    try { enhanceProse(); } catch (e) {
-      console.warn('[minidocs] enhanceProse failed', e);
-    }
-    if (mainEl) mainEl.scrollTo({ top: 0, behavior: 'auto' });
 
     updateMeta(d);
     renderRoute();
@@ -458,11 +635,9 @@
     setTime('md-mi-update', 'md-ts-update', d.updateTime);
   }
 
-  // 浏览器前进 / 后退：按 URL 中的 docSlug 切换（不新增历史记录）
+  // 浏览器前进 / 后退：按 URL 中的文档参数（?ds=，兼容 ?docSlug=）切换（不新增历史记录）
   window.addEventListener('popstate', function () {
-    var slug = '';
-    try { slug = new URL(location.href).searchParams.get('docSlug') || ''; } catch (e) {}
-    if (!slug) slug = defaultSlug();
+    var slug = resolveReadable(getUrlDocSlug()) || defaultSlug();
     if (slug) switchDoc(slug, { push: false });
   });
 
@@ -474,6 +649,19 @@
         var slug = a.dataset.slug || a.dataset.name;
         if (slug) a.setAttribute('href', urlFor(slug));
       });
+
+    // 目录模式下目录不可阅读：去掉链接地址，改为「展开 / 收起」按钮语义，
+    // 避免中键 / Ctrl+点击在新标签页把目录当成文档打开。
+    if (IS_CATALOG) {
+      Array.prototype.forEach.call(
+        treeRoot.querySelectorAll('li.md-has-child > a.md-tree-link'),
+        function (a) {
+          a.removeAttribute('href');
+          a.setAttribute('role', 'button');
+          a.setAttribute('tabindex', '0');
+          a.title = '展开 / 收起';
+        });
+    }
 
     treeRoot.addEventListener('click', function (e) {
       if (e.defaultPrevented || e.button !== 0
@@ -492,15 +680,31 @@
       if (!link) return;
       e.preventDefault();
       var li = link.closest('li');
-      var slug = link.dataset.slug || link.dataset.name || '';
+      var slug = slugOfLink(link);
       if (!slug) return;
-      // 点击目录行：展开（而不是折叠 / 隐藏）其下子项，同时加载该节点的正文
+      // 目录模式下目录节点只做展开 / 收起，绝不加载为正文
+      if (IS_CATALOG && isDirLi(li)) {
+        setFold(li, !li.classList.contains('md-fold'));
+        return;
+      }
+      // 父子文档模式：点击折叠中的目录行先展开，再加载该节点正文
       if (li && li.classList.contains('md-has-child')
           && li.classList.contains('md-fold')) {
         setFold(li, false);
       }
       switchDoc(slug, { push: true });
     }, true);
+
+    // 目录按钮的键盘操作（Enter / 空格展开收起）
+    treeRoot.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      var link = e.target && e.target.closest ? e.target.closest('a.md-tree-link') : null;
+      if (!link) return;
+      var li = link.closest('li');
+      if (!IS_CATALOG || !isDirLi(li)) return;
+      e.preventDefault();
+      setFold(li, !li.classList.contains('md-fold'));
+    });
   }
 
   // ===== 初始化目录树状态 =====
@@ -511,16 +715,6 @@
     expandAncestorsOf(activeA0.closest('li'), true);
   }
   refreshTree();
-
-  // 目录模式且没有选中文档时：直接用 AJAX 打开第一篇，不整页跳转
-  if (IS_CATALOG && !activeA0) {
-    var firstLeaf = document.querySelector('.md-tree li.md-leaf a.md-tree-link')
-      || document.querySelector('.md-tree a.md-tree-link');
-    if (firstLeaf) {
-      var firstSlug = firstLeaf.dataset.slug || firstLeaf.dataset.name || '';
-      if (firstSlug) switchDoc(firstSlug, { replace: true, force: true });
-    }
-  }
 
   // 「展开 / 收起全部」
   var foldAllBtn = document.getElementById('md-foldall');
@@ -549,6 +743,9 @@
     spyBound = true;
     mainEl.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('scroll', onScroll, { passive: true });
+    // 滚动时记录阅读位置（节流写入 localStorage）
+    mainEl.addEventListener('scroll', scheduleRemember, { passive: true });
+    window.addEventListener('scroll', scheduleRemember, { passive: true });
   }
   function onScroll() {
     if (!spyHeads.length) return;
@@ -775,6 +972,19 @@
   if (sbHandle && sbEl) initResizer(sbHandle, sbEl, 'left', 200, 520);
   var tocHandle = document.querySelector('.resize-handle.toc-resize');
   if (tocHandle && tocRoot) initResizer(tocHandle, tocRoot, 'right', 170, 480);
+
+  // ===== 左右面板点击收起 / 展开 =====
+  var readEl = document.querySelector('.md-read');
+  if (readEl) {
+    function bindPanelToggle(btnId, tabId, cls) {
+      var btn = document.getElementById(btnId);
+      var tab = document.getElementById(tabId);
+      if (btn) btn.addEventListener('click', function () { readEl.classList.add(cls); });
+      if (tab) tab.addEventListener('click', function () { readEl.classList.remove(cls); });
+    }
+    bindPanelToggle('md-sb-toggle', 'md-sb-show', 'sb-collapsed');
+    bindPanelToggle('md-toc-toggle', 'md-toc-show', 'toc-collapsed');
+  }
 
   // ===== 复制 / 书签 =====
   function copyText(text) {

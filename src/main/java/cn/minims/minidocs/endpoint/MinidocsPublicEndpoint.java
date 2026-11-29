@@ -260,7 +260,7 @@ public class MinidocsPublicEndpoint implements CustomEndpoint {
                     body.put("title", spec.getTitle());
                     body.put("slug", StringUtils.hasText(spec.getSlug())
                         ? spec.getSlug() : doc.getMetadata().getName());
-                    body.put("content", spec.getContent());
+                    body.put("raw", spec.getRaw());
                     body.put("author", spec.getAuthor());
                     body.put("creationTime", doc.getMetadata().getCreationTimestamp());
                     body.put("updateTime", spec.getUpdateTime());
