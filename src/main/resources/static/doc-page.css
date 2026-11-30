@@ -62,7 +62,12 @@ body {
   color: var(--md-body);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", Roboto, sans-serif;
+  /* 移动端抽屉使用 translateX 移到屏幕外，部分手机浏览器会把它们算进页面宽度，
+     导致整页可横向滚动。这里直接禁止页面级横向滚动。 */
+  overflow-x: hidden;
+  overflow-x: clip;
 }
+html { overflow-x: hidden; overflow-x: clip; }
 
 /* ================= 密码门（分享页） ================= */
 .md-gate-wrap {
@@ -167,6 +172,8 @@ body {
   border-radius: 8px;
 }
 .nav-title { font-size: 16px; font-weight: 700; letter-spacing: .2px; }
+/* 移动端顶部当前文档标题（桌面隐藏） */
+.nav-doc { display: none; }
 
 /* 知识库名称徽标（位于站点 logo 之后） */
 .nav-kb-badge {
@@ -239,18 +246,18 @@ body {
   transition: color .18s ease, fill .18s ease, transform .18s ease;
 }
 .nav-btn.nav-btn--like:hover {
-  border-color: #fda4af;
-  background: linear-gradient(180deg, #fff1f2, #ffe4e6);
+  border-color: #a7f3d0;
+  background: linear-gradient(180deg, #ecfdf5, #d1fae5);
 }
-.nav-btn.nav-btn--like:hover svg.heart { color: #f43f5e; transform: scale(1.12); }
-.nav-btn.nav-btn--like:hover .nav-stat-num { color: #be123c; }
+.nav-btn.nav-btn--like:hover svg.heart { color: var(--md-primary); transform: scale(1.12); }
+.nav-btn.nav-btn--like:hover .nav-stat-num { color: var(--md-primary-deep); }
 
-/* 已点过赞：玫红渐变实心 */
+/* 已点过赞：主题色高亮 */
 .nav-btn.nav-btn--like.is-liked {
   color: #fff;
-  background: linear-gradient(135deg, #fb7185, #e11d48);
-  border-color: #e11d48;
-  box-shadow: 0 2px 10px rgba(225, 29, 72, .35);
+  background: linear-gradient(135deg, #34d399, #10b981);
+  border-color: var(--md-primary);
+  box-shadow: 0 2px 10px rgba(16, 185, 129, .35);
 }
 .nav-btn.nav-btn--like.is-liked svg.heart { color: #fff; fill: #fff; }
 .nav-btn.nav-btn--like.is-liked .nav-stat-num { color: #fff; font-weight: 700; }
@@ -683,7 +690,16 @@ li.md-has-child > a .md-tree-ico {
 .md-content ul, .md-content ol { padding-left: 1.4em; }
 .md-content li { margin: .28em 0; }
 .md-content strong { color: var(--md-title); }
-.md-content img { max-width: 100%; border-radius: 8px; }
+.md-content img { max-width: 100%; height: auto; border-radius: 8px; }
+/* 表格外层滚动容器：窄屏下横向滚动，不撑破正文 */
+.md-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  margin: 1em 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.md-table-wrap table { margin: 0; width: 100%; }
 .md-content hr {
   border: none;
   border-top: 1px solid var(--md-border);
@@ -714,6 +730,7 @@ li.md-has-child > a .md-tree-ico {
 
 .md-content pre {
   position: relative;
+  max-width: 100%;
   margin: 1em 0;
   background: var(--md-code-bg);
   color: var(--md-code-fg);
@@ -1266,15 +1283,213 @@ li.md-has-child > a .md-tree-ico {
   .resize-handle.toc-resize { display: none; }
   .md-panel-tab--toc { display: none !important; }
 }
+
+/* ================= 移动端适配 ================= */
+/* 抽屉遮罩与底部悬浮操作栏默认隐藏，仅移动端启用 */
+.md-mask, .md-dock, .md-dock-sep, .md-dock-reveal { display: none; }
+
 @media (max-width: 860px) {
-  .md-read { height: calc(100vh - var(--md-nav-h)); padding: 0; gap: 0; }
-  .md-sb { display: none; }
-  .resize-handle.sb-resize { display: none; }
-  .md-panel-tab--sb { display: none !important; }
-  .md-main { border: none; border-radius: 0; padding: 14px; }
-  .md-bottom { height: auto; min-height: 40px; flex-wrap: wrap; padding: 6px 12px; }
-  .md-bottom-meta { display: none; }
-  .md-bottom-info .md-mi, .md-bottom-info .md-time-sep { display: none; }
+  :root { --md-nav-h: 48px; }
+
+  /* 顶部导航：只保留 Logo + 知识库名 + 当前文档 */
+  .site-nav { padding: 0 12px; }
+  .nav-brand-wrap { flex: 1 1 auto; min-width: 0; }
+  .nav-brand { gap: 8px; }
+  .nav-brand img, .nav-logo-fallback {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  .nav-title { display: none; }
+  .nav-kb-badge {
+    height: auto;
+    max-width: 46vw;
+    padding: 0;
+    gap: 5px;
+    font-size: 14px;
+    background: none;
+    border: none;
+  }
+  .nav-kb-badge svg { width: 15px; height: 15px; }
+  .nav-doc {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-left: 8px;
+    text-align: right;
+    font-size: 12px;
+    color: var(--md-sub);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nav-right { display: none; }
+
+  /* 正文占满，底部留出悬浮操作栏空间 */
+  .md-read { height: calc(100vh - var(--md-nav-h)); max-width: 100vw; padding: 0; gap: 0; }
+  .md-main {
+    max-width: 100%;
+    border: none;
+    border-radius: 0;
+    padding: 16px 16px calc(92px + env(safe-area-inset-bottom));
+  }
+  .md-content { max-width: 100%; font-size: 15.5px; line-height: 1.85; }
+  .md-content h1 { font-size: 21px; }
+  .md-content h2 { font-size: 18px; }
+  .md-content h3 { font-size: 16px; }
+  .md-content table { font-size: 12.5px; }
+  .md-content th, .md-content td { padding: 6px 8px; }
+  .md-content pre code { padding: 11px 12px; font-size: 12.5px; }
+  .md-content img { height: auto; }
   .md-title { font-size: 22px; }
-  .nav-kb-badge { max-width: 42vw; padding: 0 10px; font-size: 13px; height: 32px; }
+  .resize-handle { display: none; }
+  .md-panel-tab { display: none !important; }
+
+  /* 左右面板改为抽屉：默认移出视口，打开时滑入 */
+  .md-sb, .md-toc {
+    display: flex;
+    position: fixed;
+    top: var(--md-nav-h);
+    bottom: 0;
+    z-index: 92;
+    width: min(84vw, 340px);
+    border-radius: 0;
+    transition: transform .28s cubic-bezier(.32, .72, 0, 1);
+  }
+  .md-sb {
+    left: 0;
+    transform: translateX(-104%);
+    border-radius: 0 14px 14px 0;
+    box-shadow: 0 12px 36px rgba(15, 23, 42, .18);
+  }
+  .md-toc {
+    right: 0;
+    transform: translateX(104%);
+    border-radius: 14px 0 0 14px;
+    box-shadow: 0 12px 36px rgba(15, 23, 42, .18);
+  }
+  /* 桌面端的收起状态不影响移动端抽屉 */
+  .md-read.sb-collapsed .md-sb,
+  .md-read.toc-collapsed .md-toc { display: flex; }
+  .md-read.sb-open .md-sb,
+  .md-read.toc-open .md-toc { transform: translateX(0); }
+
+  .md-mask {
+    display: block;
+    position: fixed;
+    top: var(--md-nav-h);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 91;
+    background: rgba(15, 23, 42, .3);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity .25s ease, visibility .25s ease;
+  }
+  .md-read.sb-open .md-mask,
+  .md-read.toc-open .md-mask { opacity: 1; visibility: visible; }
+
+  /* 抽屉内不再需要桌面端的收起按钮 */
+  #md-sb-toggle, #md-toc-toggle { display: none; }
+  .md-sb-head, .md-toc-title { padding-top: 14px; }
+
+  /* 底部文章信息栏在移动端收起，由悬浮操作栏替代 */
+  .md-bottom { display: none; }
+
+  /* 底部悬浮操作栏（毛玻璃胶囊，可收起贴底） */
+  .md-dock {
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    position: fixed;
+    left: 50%;
+    bottom: calc(6px + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    z-index: 95;
+    padding: 4px;
+    background: rgba(255, 255, 255, .72);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+    border: 1px solid rgba(255, 255, 255, .65);
+    border-radius: 999px;
+    box-shadow: 0 8px 26px rgba(15, 23, 42, .14),
+      inset 0 1px 0 rgba(255, 255, 255, .9);
+    transition: transform .3s cubic-bezier(.32, .72, 0, 1), opacity .25s ease;
+  }
+  .md-dock.is-hidden {
+    transform: translate(-50%, calc(100% + 16px));
+    opacity: 0;
+    pointer-events: none;
+  }
+  /* 收起后贴底的小把手，点击重新展开 */
+  .md-dock-reveal {
+    display: none;
+    position: fixed;
+    left: 50%;
+    bottom: env(safe-area-inset-bottom);
+    transform: translateX(-50%);
+    z-index: 95;
+    width: 46px;
+    height: 20px;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    color: #64748b;
+    background: rgba(255, 255, 255, .86);
+    -webkit-backdrop-filter: blur(16px) saturate(180%);
+    backdrop-filter: blur(16px) saturate(180%);
+    border: 1px solid rgba(255, 255, 255, .7);
+    border-bottom: none;
+    border-radius: 12px 12px 0 0;
+    box-shadow: 0 -3px 12px rgba(15, 23, 42, .1);
+    cursor: pointer;
+  }
+  .md-dock.is-hidden + .md-dock-reveal { display: inline-flex; }
+  .md-dock-reveal svg { width: 14px; height: 14px; }
+  .md-dock-sep {
+    display: block;
+    width: 1px;
+    height: 20px;
+    margin: 0 2px;
+    background: rgba(15, 23, 42, .08);
+  }
+  .md-dock-btn {
+    flex: 0 0 auto;
+    width: 38px;
+    height: 38px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    color: #475569;
+    background: transparent;
+    border: none;
+    border-radius: 999px;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background .15s ease, color .15s ease, transform .12s ease;
+  }
+  .md-dock-btn:active { background: rgba(15, 23, 42, .06); transform: scale(.94); }
+  .md-dock-btn svg { width: 19px; height: 19px; }
+  .md-dock-mini { width: 24px; color: #94a3b8; }
+  .md-dock-mini svg { width: 15px; height: 15px; }
+
+  /* 点赞：默认灰色描边，已赞用主题色高亮 */
+  .md-dock-like { gap: 3px; width: auto; padding: 0 10px; color: #64748b; }
+  .md-dock-like svg.heart { fill: transparent; transition: fill .2s ease, transform .2s ease, color .2s ease; }
+  .md-dock-like .md-dock-num {
+    font-size: 13px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .md-dock-like.is-liked { color: var(--md-primary-deep); background: var(--md-primary-bg); }
+  .md-dock-like.is-liked svg.heart { fill: var(--md-primary); stroke: var(--md-primary); }
+  .md-dock-like.popping svg.heart { animation: md-heart-beat .55s ease; }
+
+  .md-toast { bottom: calc(86px + env(safe-area-inset-bottom)); }
+
+  .md-gate-wrap { padding: 16px; }
+  .md-gate-card { width: 100%; }
 }

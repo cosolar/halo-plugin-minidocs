@@ -37,6 +37,8 @@
   var search = document.getElementById('md-doc-search');
   var likeBtn = document.getElementById('md-like');
   var likeCountEl = document.getElementById('md-like-count');
+  var likeBtnM = document.getElementById('md-like-m');
+  var likeCountElM = document.getElementById('md-like-count-m');
   var viewCountEl = document.getElementById('md-view-count');
 
   // 供诊断：确认本脚本已接管点击（若页面仍在整页刷新，先查此值）
@@ -64,6 +66,18 @@
   function elText(id) {
     var el = document.getElementById(id);
     return el ? (el.textContent || '') : '';
+  }
+  // 移动端抽屉：目录 / 大纲共用一套开关，打开其中一个会自动收起另一个
+  function closeMobilePanels() {
+    var el = document.querySelector('.md-read');
+    if (el) el.classList.remove('sb-open', 'toc-open');
+  }
+  function toggleMobilePanel(cls) {
+    var el = document.querySelector('.md-read');
+    if (!el) return;
+    var open = el.classList.contains(cls);
+    el.classList.remove('sb-open', 'toc-open');
+    if (!open) el.classList.add(cls);
   }
   // URL 里的文档参数统一使用 ?ds=，历史 ?docSlug= 仍可识别
   function getUrlDocSlug() {
@@ -196,19 +210,25 @@
     try { localStorage.setItem(likeKey(), '1'); } catch (e) {}
   }
   function markLiked() {
-    if (!likeBtn) return;
-    likeBtn.classList.add('is-liked');
-    likeBtn.classList.remove('popping');
-    void likeBtn.offsetWidth;
-    likeBtn.classList.add('popping');
+    [likeBtn, likeBtnM].forEach(function (btn) {
+      if (!btn) return;
+      btn.classList.add('is-liked');
+      btn.classList.remove('popping');
+      void btn.offsetWidth;
+      btn.classList.add('popping');
+    });
   }
   function refreshLikeUi(data) {
     if (!data) return;
-    if (typeof data.likeCount === 'number' && likeCountEl) {
-      likeCountEl.textContent = data.likeCount;
+    var count = typeof data.likeCount === 'number' ? data.likeCount : null;
+    if (count !== null) {
+      if (likeCountEl) likeCountEl.textContent = count;
+      if (likeCountElM) likeCountElM.textContent = count;
     }
     var liked = !!data.liked || locallyLiked();
-    if (likeBtn) likeBtn.classList.toggle('is-liked', liked);
+    [likeBtn, likeBtnM].forEach(function (btn) {
+      if (btn) btn.classList.toggle('is-liked', liked);
+    });
   }
   function initLike() {
     if (!API_BASE) return;
@@ -223,8 +243,7 @@
       })
       .catch(function (e) { console.warn('[minidocs] like stats failed', e); });
 
-    if (!likeBtn) return;
-    likeBtn.addEventListener('click', function () {
+    function requestLike() {
       if (locallyLiked()) { toast('该知识库已点赞过了'); markLiked(); return; }
       fetch(likeApi('/like'), { method: 'POST', credentials: 'include' })
         .then(function (r) {
@@ -233,8 +252,10 @@
         })
         .then(function (data) {
           setLocallyLiked();
-          if (likeCountEl && data && typeof data.likeCount === 'number') {
-            likeCountEl.textContent = data.likeCount;
+          var count = data && typeof data.likeCount === 'number' ? data.likeCount : null;
+          if (count !== null) {
+            if (likeCountEl) likeCountEl.textContent = count;
+            if (likeCountElM) likeCountElM.textContent = count;
           }
           markLiked();
           toast('点赞成功');
@@ -243,7 +264,9 @@
           console.error('[minidocs] like failed', e);
           toast('点赞失败，请稍后重试');
         });
-    });
+    }
+    if (likeBtn) likeBtn.addEventListener('click', requestLike);
+    if (likeBtnM) likeBtnM.addEventListener('click', requestLike);
   }
 
   // 回到顶部（滚动中间正文容器）
@@ -604,6 +627,7 @@
 
     updateMeta(d);
     renderRoute();
+    closeMobilePanels();
     if (d.title) {
       document.title = d.title + ' - ' + (KB_NAME || '知识库');
     }
@@ -693,6 +717,7 @@
         setFold(li, false);
       }
       switchDoc(slug, { push: true });
+      closeMobilePanels();
     }, true);
 
     // 目录按钮的键盘操作（Enter / 空格展开收起）
@@ -783,6 +808,16 @@
 
   function enhanceProse() {
     if (!prose) return;
+
+    // 表格：包一层横向滚动容器，窄屏下避免表格撑破正文
+    Array.prototype.forEach.call(prose.querySelectorAll('table'), function (table) {
+      var parent = table.parentElement;
+      if (parent && parent.classList && parent.classList.contains('md-table-wrap')) return;
+      var wrap = document.createElement('div');
+      wrap.className = 'md-table-wrap';
+      table.parentNode.insertBefore(wrap, table);
+      wrap.appendChild(table);
+    });
 
     // 代码块：语言标签 + 复制按钮
     Array.prototype.forEach.call(prose.querySelectorAll('pre'), function (pre) {
@@ -917,6 +952,13 @@
       el.appendChild(span);
     });
     el.setAttribute('title', all.join(' / '));
+    // 移动端顶部导航显示当前文档标题
+    var navDoc = document.getElementById('md-nav-doc');
+    if (navDoc) {
+      var last = all.length ? all[all.length - 1] : '';
+      navDoc.textContent = last;
+      navDoc.title = last;
+    }
   }
 
   // cherry-markdown 的 mermaid 源码/图 tab（事件委托绑在 #md-prose 上，innerHTML 替换后仍有效）
@@ -984,6 +1026,43 @@
     }
     bindPanelToggle('md-sb-toggle', 'md-sb-show', 'sb-collapsed');
     bindPanelToggle('md-toc-toggle', 'md-toc-show', 'toc-collapsed');
+
+    // 移动端：底部悬浮操作栏打开目录 / 大纲抽屉
+    var dockTreeBtn = document.getElementById('md-dock-tree');
+    var dockTocBtn = document.getElementById('md-dock-toc');
+    var maskEl = document.getElementById('md-mask');
+    if (dockTreeBtn) {
+      dockTreeBtn.addEventListener('click', function () { toggleMobilePanel('sb-open'); });
+    }
+    if (dockTocBtn) {
+      dockTocBtn.addEventListener('click', function () { toggleMobilePanel('toc-open'); });
+    }
+    if (maskEl) maskEl.addEventListener('click', closeMobilePanels);
+
+    // 底部操作栏：收起后贴底，只留一个小把手，点击把手重新展开
+    var dockEl = document.querySelector('.md-dock');
+    var dockCollapseBtn = document.getElementById('md-dock-collapse');
+    var dockRevealBtn = document.getElementById('md-dock-reveal');
+    if (dockEl && dockCollapseBtn) {
+      dockCollapseBtn.addEventListener('click', function () {
+        dockEl.classList.add('is-hidden');
+      });
+    }
+    if (dockEl && dockRevealBtn) {
+      dockRevealBtn.addEventListener('click', function () {
+        dockEl.classList.remove('is-hidden');
+      });
+    }
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closeMobilePanels();
+    });
+    // 点击大纲条目跳转后收起抽屉
+    if (tocRoot) {
+      tocRoot.addEventListener('click', function (e) {
+        var a = e.target && e.target.closest ? e.target.closest('a') : null;
+        if (a) closeMobilePanels();
+      });
+    }
   }
 
   // ===== 复制 / 书签 =====

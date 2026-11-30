@@ -2,11 +2,11 @@
 <html xmlns:th="https://www.thymeleaf.org">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title th:text="${gate ? '知识库分享访问' : (knowledgeBase != null and knowledgeBase.spec.displayName != null ? knowledgeBase.spec.displayName + ' - 知识库分享' : '知识库分享')}">知识库分享</title>
     <!-- KaTeX 样式：渲染 cherry-markdown 已生成的公式 HTML（内置 .katex / .katex-display 排版与 KaTeX 字体） -->
     <link rel="stylesheet" th:href="@{/plugins/halo-plugin-minidocs/assets/static/katex/katex.min.css}">
-    <link rel="stylesheet" th:href="@{/plugins/halo-plugin-minidocs/assets/static/doc-page.css(v=1.5.4)}">
+    <link rel="stylesheet" th:href="@{/plugins/halo-plugin-minidocs/assets/static/doc-page.css(v=1.5.9)}">
   </head>
 
   <body>
@@ -64,6 +64,7 @@
             </svg>
             <span class="nav-kb-name" th:text="${knowledgeBase.spec.displayName}">知识库名称</span>
           </span>
+          <span class="nav-doc" id="md-nav-doc"></span>
         </div>
         <div class="nav-right">
           <div class="nav-trails">
@@ -278,6 +279,75 @@
             </button>
           </div>
         </div>
+
+        <!-- 移动端：抽屉遮罩 + 底部悬浮操作栏 -->
+        <div class="md-mask" id="md-mask"></div>
+        <div class="md-dock">
+          <a class="md-dock-btn" th:href="@{/docs}" title="返回知识库首页">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 10.5 12 3l9 7.5"></path>
+              <path d="M5 9.5V21h14V9.5"></path>
+              <path d="M9.5 21v-6h5v6"></path>
+            </svg>
+          </a>
+          <button class="md-dock-btn" type="button" title="复制链接" onclick="mdShare(this)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="18" cy="5" r="3"></circle>
+              <circle cx="6" cy="12" r="3"></circle>
+              <circle cx="18" cy="19" r="3"></circle>
+              <line x1="8.6" y1="13.5" x2="15.4" y2="17.5"></line>
+              <line x1="8.6" y1="10.5" x2="15.4" y2="6.5"></line>
+            </svg>
+          </button>
+          <button class="md-dock-btn md-dock-like" id="md-like-m" type="button" title="点赞">
+            <svg class="heart" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
+            </svg>
+            <span class="md-dock-num" id="md-like-count-m">0</span>
+          </button>
+          <span class="md-dock-sep"></span>
+          <button class="md-dock-btn" id="md-dock-tree" type="button" title="目录">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3" y2="6"></line>
+              <line x1="3" y1="12" x2="3" y2="12"></line>
+              <line x1="3" y1="18" x2="3" y2="18"></line>
+            </svg>
+          </button>
+          <button class="md-dock-btn" id="md-dock-toc" type="button" title="大纲">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="6" x2="20" y2="6"></line>
+              <line x1="4" y1="12" x2="14" y2="12"></line>
+              <line x1="4" y1="18" x2="20" y2="18"></line>
+            </svg>
+          </button>
+          <button class="md-dock-btn" type="button" title="回到顶部" onclick="mdScrollTop()">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="12 19 12 5"></polyline>
+              <polyline points="5 12 12 5 19 12"></polyline>
+            </svg>
+          </button>
+          <button class="md-dock-btn md-dock-mini" id="md-dock-collapse" type="button" title="收起工具栏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+        </div>
+        <button class="md-dock-reveal" id="md-dock-reveal" type="button" title="显示工具栏">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+               stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 15 12 9 18 15"></polyline>
+          </svg>
+        </button>
       </div>
 
       <div class="md-toast" id="md-toast"></div>
@@ -293,7 +363,7 @@
           share: true
         };
       </script>
-      <script th:src="@{/plugins/halo-plugin-minidocs/assets/static/doc-page.js(v=1.5.7)}" defer></script>
+      <script th:src="@{/plugins/halo-plugin-minidocs/assets/static/doc-page.js(v=1.5.9)}" defer></script>
     </th:block>
   </body>
 </html>
