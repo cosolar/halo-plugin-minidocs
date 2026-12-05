@@ -80,8 +80,18 @@ public class KnowledgeBaseConsoleEndpoint implements CustomEndpoint {
         return settingFetcher.fetch("basic", BasicSetting.class)
             .map(setting -> Map.of(
                 "codeBlockTheme", setting.codeBlockThemeOrDefault(),
+                "codeBlockThemeDark", setting.codeBlockThemeDarkOrDefault(),
+                "codeBlockStyle", setting.codeBlockStyleOrDefault(),
+                "codeBlockFontSize", setting.codeBlockFontSizeOrDefault(),
+                "codeBlockLineNumbers", setting.codeBlockLineNumbersEnabled(),
                 "showStats", setting.statsVisibleEnabled()))
-            .defaultIfEmpty(Map.of("codeBlockTheme", "default", "showStats", true))
+            .defaultIfEmpty(Map.of(
+                "codeBlockTheme", "github",
+                "codeBlockThemeDark", "github-dark",
+                "codeBlockStyle", "mac",
+                "codeBlockFontSize", "0.9em",
+                "codeBlockLineNumbers", true,
+                "showStats", true))
             .flatMap(body -> ServerResponse.ok().bodyValue(body));
     }
 

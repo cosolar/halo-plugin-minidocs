@@ -1,7 +1,12 @@
 <template>
   <div
     class="markdown-editor-wrapper"
-    :class="{ 'preview-only': viewMode === 'preview' }"
+    :class="{
+      'preview-only': viewMode === 'preview',
+      'md-code-no-lines': !codeSettings.lineNumbers,
+    }"
+    :data-code-block-style="codeSettings.style"
+    :style="{ '--md-code-font-size': codeSettings.fontSize }"
     ref="wrapperRef"
   >
     <!-- 始终使用同一个 ByteMD 实例（分屏）。预览模式通过 CSS 隐藏编辑区，
@@ -20,7 +25,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { Editor } from "@bytemd/vue-next";
 import gfm from "@bytemd/plugin-gfm";
 import highlight from "@bytemd/plugin-highlight";
@@ -30,12 +35,32 @@ import mermaidDiagram from "mermaid";
 import type { BytemdPlugin } from "bytemd";
 import javaGrammar from "highlight.js/lib/languages/java.js";
 import zhHans from "bytemd/locales/zh_Hans.json";
-import { consoleApiClient } from "@halo-dev/api-client";
+import { axiosInstance, consoleApiClient } from "@halo-dev/api-client";
 
 import "bytemd/dist/index.css";
 import "github-markdown-css/github-markdown.css";
 import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
+
+const API_PREFIX = "/apis/console.api.minidocs.halo.run/v1alpha1";
+const THEME_LINK_ID = "minidocs-hljs-theme";
+
+// 直接收录 highlight.js 当前版本自带的顶层主题，升级依赖后自动同步
+const themeModules = import.meta.glob<string>(
+  [
+    "../../node_modules/highlight.js/styles/*.css",
+    "!../../node_modules/highlight.js/styles/*.min.css",
+  ],
+  { query: "?url", import: "default", eager: true }
+);
+
+const THEME_URLS: Record<string, string> = {};
+
+for (const [path, url] of Object.entries(themeModules)) {
+  const file = path.split("/").pop();
+  if (file) {
+    THEME_URLS[file.replace(/\.css$/, "")] = url;
+  }
+}
 
 const props = withDefaults(
   defineProps<{
@@ -54,6 +79,35 @@ const emit = defineEmits<{
 }>();
 
 const wrapperRef = ref<HTMLElement | null>(null);
+
+const codeSettings = reactive({
+  theme: "github",
+  themeDark: "github-dark",
+  style: "mac",
+  fontSize: "0.9em",
+  lineNumbers: true,
+});
+
+const darkModeMedia = window.matchMedia?.("(prefers-color-scheme: dark)");
+
+/**
+ * 是否处于深色模式：
+ * 优先跟随 Halo 控制台的显式标记（html.dark / data-theme="dark"），
+ * 控制台没有标记时再回退到系统偏好，避免“控制台深色、代码块仍亮色”。
+ */
+function isDarkActive() {
+  const root = document.documentElement;
+  const attrTheme = root.getAttribute("data-theme");
+  if (root.classList.contains("dark") || attrTheme === "dark") return true;
+  if (root.classList.contains("light") || attrTheme === "light") return false;
+  return !!darkModeMedia?.matches;
+}
+
+function activeCodeTheme() {
+  return isDarkActive() ? codeSettings.themeDark : codeSettings.theme;
+}
+
+let themeObserver: MutationObserver | null = null;
 
 /**
  * 扩展 Java 语法着色：highlight.js 自带的 Java grammar 不会给类名与方法调用上色，
@@ -120,7 +174,114 @@ function createMermaidPlugin(): BytemdPlugin {
   };
 }
 
-// ByteMD 渲染能力：GFM（表格/任务列表/删除线）、代码高亮、KaTeX 公式、mermaid
+function fallbackCopy(text: string) {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  textarea.remove();
+  return ok;
+}
+
+async function copyCode(text: string, button: HTMLButtonElement) {
+  let ok = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } else {
+      ok = fallbackCopy(text);
+    }
+  } catch {
+    ok = fallbackCopy(text);
+  }
+  button.textContent = ok ? "已复制" : "复制失败";
+  window.setTimeout(() => {
+    button.textContent = "复制";
+  }, 1500);
+}
+
+let refreshCodeBlocks: (() => void) | null = null;
+
+// 给代码块补上标题栏、语言标签、复制按钮与行号；highlight.js 主题本身只负责 token 配色
+function createCodeBlockPlugin(): BytemdPlugin {
+  function decorate(markdownBody: HTMLElement) {
+    if (codeSettings.style === "none") return;
+    markdownBody.querySelectorAll<HTMLPreElement>("pre").forEach((pre) => {
+      if (pre.dataset.mdDecorated === "true") return;
+      const code = pre.querySelector<HTMLElement>("code");
+      if (!code) return;
+      const langClass = Array.from(code.classList).find((name) =>
+        name.startsWith("language-")
+      );
+      const lang = langClass ? langClass.slice("language-".length) : "text";
+      const source = code.textContent || "";
+      const lineCount = source.replace(/\n$/, "").split("\n").length || 1;
+
+      const wrapper = document.createElement("div");
+      wrapper.className = "md-code-block";
+
+      const header = document.createElement("div");
+      header.className = "md-code-header";
+      const dots = document.createElement("span");
+      dots.className = "md-code-dots";
+      dots.setAttribute("aria-hidden", "true");
+      for (let i = 0; i < 3; i++) {
+        dots.appendChild(document.createElement("i"));
+      }
+      const label = document.createElement("span");
+      label.className = "md-code-lang";
+      label.textContent = lang;
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "md-code-copy";
+      copy.textContent = "复制";
+      copy.setAttribute("aria-label", `复制 ${lang} 代码`);
+      copy.addEventListener("click", () => copyCode(source, copy));
+      header.append(dots, label, copy);
+
+      const body = document.createElement("div");
+      body.className = "md-code-body";
+      const lines = document.createElement("div");
+      lines.className = "md-code-lines";
+      lines.setAttribute("aria-hidden", "true");
+      lines.textContent = Array.from({ length: lineCount }, (_, i) =>
+        String(i + 1)
+      ).join("\n");
+
+      // 注意顺序：先把 wrapper 插进文档，再把 pre 移进 body。
+      // 反过来会让 pre 先脱离文档，replaceWith 时 wrapper 又已是 pre 的祖先，
+      // 会抛 HierarchyRequestError，导致整个代码块从页面上消失。
+      const parent = pre.parentNode;
+      if (!parent) return;
+      parent.insertBefore(wrapper, pre);
+      body.append(lines, pre);
+      wrapper.append(header, body);
+      pre.dataset.mdDecorated = "true";
+    });
+  }
+
+  refreshCodeBlocks = () => {
+    const body = wrapperRef.value?.querySelector<HTMLElement>(".markdown-body");
+    if (body) decorate(body);
+  };
+
+  return {
+    viewerEffect({ markdownBody }) {
+      decorate(markdownBody as HTMLElement);
+    },
+  };
+}
+
+// ByteMD 渲染能力：GFM（表格/任务列表/删除线）、代码高亮、KaTeX 公式、mermaid、代码块装饰
 const plugins = [
   gfm(),
   highlight({
@@ -144,6 +305,7 @@ const plugins = [
   }),
   math(),
   createMermaidPlugin(),
+  createCodeBlockPlugin(),
 ];
 
 const innerValue = ref(props.content || "");
@@ -246,6 +408,89 @@ function switchToEdit() {
   viewMode.value = "edit";
 }
 
+let disposed = false;
+
+/** 从当前主题样式里读取代码块背景/前景色，避免被 github-markdown.css 的固定浅色覆盖 */
+function syncHighlightThemeVars() {
+  if (disposed) return;
+  const probe = document.createElement("code");
+  probe.className = "hljs";
+  probe.style.position = "absolute";
+  probe.style.visibility = "hidden";
+  document.body.appendChild(probe);
+  try {
+    const style = window.getComputedStyle(probe);
+    const root = wrapperRef.value;
+    if (root) {
+      root.style.setProperty("--md-code-bg", style.backgroundColor || "#ffffff");
+      root.style.setProperty("--md-code-color", style.color || "#24292e");
+    }
+  } finally {
+    probe.remove();
+  }
+}
+
+function applyHighlightTheme(theme?: string) {
+  let link = document.getElementById(THEME_LINK_ID) as HTMLLinkElement | null;
+  if (!link) {
+    link = document.createElement("link");
+    link.id = THEME_LINK_ID;
+    link.rel = "stylesheet";
+    link.onload = syncHighlightThemeVars;
+    document.head.appendChild(link);
+  }
+  const href = THEME_URLS[theme || "github"] || THEME_URLS.github;
+  if (link.getAttribute("href") !== href) {
+    link.setAttribute("href", href);
+  } else {
+    syncHighlightThemeVars();
+  }
+}
+
+function handleDarkModeChange() {
+  if (!disposed) {
+    applyHighlightTheme(activeCodeTheme());
+  }
+}
+
+async function loadEditorSettings() {
+  try {
+    const { data } = await axiosInstance.get(`${API_PREFIX}/knowledgebases/settings`);
+    if (disposed) return;
+    if (data?.codeBlockTheme) codeSettings.theme = data.codeBlockTheme;
+    if (data?.codeBlockThemeDark) codeSettings.themeDark = data.codeBlockThemeDark;
+    if (data?.codeBlockStyle) codeSettings.style = data.codeBlockStyle;
+    if (data?.codeBlockFontSize) codeSettings.fontSize = data.codeBlockFontSize;
+    if (typeof data?.codeBlockLineNumbers === "boolean") {
+      codeSettings.lineNumbers = data.codeBlockLineNumbers;
+    }
+    applyHighlightTheme(activeCodeTheme());
+    refreshCodeBlocks?.();
+  } catch {
+    // 读取失败时保持默认配置
+  }
+}
+
+onMounted(() => {
+  applyHighlightTheme(activeCodeTheme());
+  darkModeMedia?.addEventListener?.("change", handleDarkModeChange);
+  // Halo 控制台切换深色模式只会改 html 的 class/data-theme，不会触发 media change
+  themeObserver = new MutationObserver(handleDarkModeChange);
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class", "data-theme"],
+  });
+  void loadEditorSettings();
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  themeObserver?.disconnect();
+  themeObserver = null;
+  darkModeMedia?.removeEventListener?.("change", handleDarkModeChange);
+  document.getElementById(THEME_LINK_ID)?.remove();
+});
+
 defineExpose({
   getContent,
   getHtml,
@@ -258,6 +503,10 @@ defineExpose({
 
 <style scoped>
 .markdown-editor-wrapper {
+  --md-code-bg: #ffffff;
+  --md-code-color: #24292e;
+  --md-code-font-size: 0.9em;
+  --md-code-line-height: 1.7;
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
@@ -404,21 +653,118 @@ defineExpose({
     font-size: 0.88em;
   }
 
-  /* ---- 代码块 ---- */
+  /* ---- 代码块：背景色由当前 highlight.js 主题提供 ---- */
   pre {
     margin: 1em 0;
-    padding: 14px 16px;
+    padding: 0;
+    background: var(--md-code-bg);
     border-radius: 8px;
     overflow: auto;
-    font-size: 13px;
-    line-height: 1.7;
+    font-size: var(--md-code-font-size);
+    line-height: var(--md-code-line-height);
   }
   pre code {
     display: block;
-    padding: 0;
-    background: transparent;
+    padding: 14px 16px;
+    background: var(--md-code-bg);
+    color: var(--md-code-color);
+    border-radius: inherit;
     font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
     font-size: inherit;
+  }
+
+  /* ---- 代码块窗口装饰 ---- */
+  .md-code-block {
+    margin: 1em 0;
+    border: 1px solid rgba(127, 127, 127, 0.28);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--md-code-bg);
+    color: var(--md-code-color);
+    font-size: var(--md-code-font-size);
+    line-height: var(--md-code-line-height);
+  }
+  .md-code-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 32px;
+    padding: 0 10px;
+    background: rgba(0, 0, 0, 0.06);
+    border-bottom: 1px solid rgba(127, 127, 127, 0.18);
+  }
+  .md-code-dots {
+    display: inline-flex;
+    gap: 6px;
+    flex: 0 0 auto;
+  }
+  .md-code-dots i {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+  }
+  .md-code-dots i:nth-child(1) {
+    background: #ff5f57;
+  }
+  .md-code-dots i:nth-child(2) {
+    background: #febc2e;
+  }
+  .md-code-dots i:nth-child(3) {
+    background: #28c840;
+  }
+  .md-code-lang {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.85em;
+    opacity: 0.65;
+  }
+  .md-code-copy {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 2px 8px;
+    font: inherit;
+    font-size: 0.85em;
+    color: inherit;
+    background: transparent;
+    border: 1px solid rgba(127, 127, 127, 0.4);
+    border-radius: 4px;
+    cursor: pointer;
+    opacity: 0.8;
+    transition: opacity 0.15s ease, background 0.15s ease;
+  }
+  .md-code-copy:hover {
+    opacity: 1;
+    background: rgba(127, 127, 127, 0.14);
+  }
+  .md-code-body {
+    display: flex;
+    align-items: stretch;
+  }
+  .md-code-lines {
+    flex: 0 0 auto;
+    padding: 14px 10px 14px 12px;
+    text-align: right;
+    white-space: pre;
+    user-select: none;
+    opacity: 0.45;
+    border-right: 1px solid rgba(127, 127, 127, 0.18);
+  }
+  .md-code-body pre {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .md-code-body pre code {
+    padding: 14px 16px;
+    background: transparent;
+    color: inherit;
+    border-radius: 0;
   }
 
   /* ---- 引用 ---- */
@@ -536,6 +882,21 @@ defineExpose({
   }
 }
 
+/* 简洁风格：隐藏 Mac 窗口圆点；无装饰风格：回到纯代码块 */
+.markdown-editor-wrapper[data-code-block-style="simple"] :deep(.md-code-dots),
+.markdown-editor-wrapper[data-code-block-style="none"] :deep(.md-code-header),
+.markdown-editor-wrapper[data-code-block-style="none"] :deep(.md-code-lines),
+.markdown-editor-wrapper.md-code-no-lines :deep(.md-code-lines) {
+  display: none;
+}
+
+.markdown-editor-wrapper[data-code-block-style="none"] :deep(.md-code-block) {
+  margin: 1em 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
 /* 预览模式：隐藏工具栏与状态栏，body 占满容器，滚动交给 .bytemd-preview 自身 */
 .markdown-editor-wrapper.preview-only :deep(.bytemd-toolbar),
 .markdown-editor-wrapper.preview-only :deep(.bytemd-status) {
@@ -563,14 +924,5 @@ defineExpose({
   width: 100%;
   margin: 0;
   padding: 28px 32px 56px;
-}
-
-/* Java 代码配色微调：类名用青蓝、方法名用紫色，比默认的红色更协调 */
-.markdown-editor-wrapper :deep(.markdown-body .hljs-type) {
-  color: #0f6fa8;
-}
-
-.markdown-editor-wrapper :deep(.markdown-body .hljs-title.function_) {
-  color: #7c3aed;
 }
 </style>

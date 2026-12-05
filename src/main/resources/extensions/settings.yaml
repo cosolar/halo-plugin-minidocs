@@ -23,28 +23,167 @@ spec:
         - $formkit: select
           name: codeBlockTheme
           label: 代码块高亮主题
-          value: default
-          help: 选择 Markdown 编辑器中代码块的高亮主题，保存后刷新页面生效
+          value: github
+          help: 选择 Markdown 编辑器中代码块使用的 highlight.js 主题，保存后刷新页面生效
           options:
-            - label: 默认（GitHub 风格浅色）
-              value: default
-            - label: One Light
-              value: one-light
-            - label: Solarized Light
-              value: solarized-light
-            - label: VS Light
-              value: vs-light
-            - label: Coy
-              value: coy
-            - label: Funky
-              value: funky
-            - label: Dark
-              value: dark
-            - label: One Dark
-              value: one-dark
-            - label: Okaidia
-              value: okaidia
-            - label: Twilight
-              value: twilight
-            - label: VS Dark
-              value: vs-dark
+            - { label: 1c-light, value: 1c-light }
+            - { label: a11y-dark, value: a11y-dark }
+            - { label: a11y-light, value: a11y-light }
+            - { label: agate, value: agate }
+            - { label: an-old-hope, value: an-old-hope }
+            - { label: androidstudio, value: androidstudio }
+            - { label: arduino-light, value: arduino-light }
+            - { label: arta, value: arta }
+            - { label: ascetic, value: ascetic }
+            - { label: atom-one-dark-reasonable, value: atom-one-dark-reasonable }
+            - { label: atom-one-dark, value: atom-one-dark }
+            - { label: atom-one-light, value: atom-one-light }
+            - { label: brown-paper, value: brown-paper }
+            - { label: codepen-embed, value: codepen-embed }
+            - { label: color-brewer, value: color-brewer }
+            - { label: cybertopia-cherry, value: cybertopia-cherry }
+            - { label: cybertopia-dimmer, value: cybertopia-dimmer }
+            - { label: cybertopia-icecap, value: cybertopia-icecap }
+            - { label: cybertopia-saturated, value: cybertopia-saturated }
+            - { label: dark, value: dark }
+            - { label: default, value: default }
+            - { label: devibeans, value: devibeans }
+            - { label: docco, value: docco }
+            - { label: equinox, value: equinox }
+            - { label: far, value: far }
+            - { label: felipec, value: felipec }
+            - { label: foundation, value: foundation }
+            - { label: github-dark-dimmed, value: github-dark-dimmed }
+            - { label: github-dark, value: github-dark }
+            - { label: github, value: github }
+            - { label: gml, value: gml }
+            - { label: googlecode, value: googlecode }
+            - { label: gradient-dark, value: gradient-dark }
+            - { label: gradient-light, value: gradient-light }
+            - { label: grayscale, value: grayscale }
+            - { label: hybrid, value: hybrid }
+            - { label: idea, value: idea }
+            - { label: intellij-light, value: intellij-light }
+            - { label: ir-black, value: ir-black }
+            - { label: isbl-editor-dark, value: isbl-editor-dark }
+            - { label: isbl-editor-light, value: isbl-editor-light }
+            - { label: kimbie-dark, value: kimbie-dark }
+            - { label: kimbie-light, value: kimbie-light }
+            - { label: lightfair, value: lightfair }
+            - { label: lioshi, value: lioshi }
+            - { label: magula, value: magula }
+            - { label: mono-blue, value: mono-blue }
+            - { label: monokai-sublime, value: monokai-sublime }
+            - { label: monokai, value: monokai }
+            - { label: night-owl, value: night-owl }
+            - { label: nnfx-dark, value: nnfx-dark }
+            - { label: nnfx-light, value: nnfx-light }
+            - { label: nord, value: nord }
+            - { label: obsidian, value: obsidian }
+            - { label: panda-syntax-dark, value: panda-syntax-dark }
+            - { label: panda-syntax-light, value: panda-syntax-light }
+            - { label: paraiso-dark, value: paraiso-dark }
+            - { label: paraiso-light, value: paraiso-light }
+            - { label: pojoaque, value: pojoaque }
+            - { label: purebasic, value: purebasic }
+            - { label: qtcreator-dark, value: qtcreator-dark }
+            - { label: qtcreator-light, value: qtcreator-light }
+            - { label: rainbow, value: rainbow }
+            - { label: rose-pine-dawn, value: rose-pine-dawn }
+            - { label: rose-pine-moon, value: rose-pine-moon }
+            - { label: rose-pine, value: rose-pine }
+            - { label: routeros, value: routeros }
+            - { label: school-book, value: school-book }
+            - { label: shades-of-purple, value: shades-of-purple }
+            - { label: srcery, value: srcery }
+            - { label: stackoverflow-dark, value: stackoverflow-dark }
+            - { label: stackoverflow-light, value: stackoverflow-light }
+            - { label: sunburst, value: sunburst }
+            - { label: tokyo-night-dark, value: tokyo-night-dark }
+            - { label: tokyo-night-light, value: tokyo-night-light }
+            - { label: tomorrow-night-blue, value: tomorrow-night-blue }
+            - { label: tomorrow-night-bright, value: tomorrow-night-bright }
+            - { label: vs-dark, value: vs-dark }
+            - { label: vs, value: vs }
+            - { label: vs2015, value: vs2015 }
+            - { label: xcode, value: xcode }
+            - { label: xt256, value: xt256 }
+        - $formkit: select
+          name: codeBlockStyle
+          label: 代码块风格
+          value: mac
+          help: Mac 窗口会显示窗口圆点与标题栏，简洁风格只显示语言与复制按钮
+          options:
+            - { label: Mac 窗口, value: mac }
+            - { label: 简洁, value: simple }
+            - { label: 无装饰, value: none }
+        - $formkit: select
+          name: codeBlockFontSize
+          label: 代码块字体大小
+          value: 0.9em
+          help: 相对正文字号，预览区随编辑器缩放
+          options:
+            - { label: 特小（0.8em）, value: 0.8em }
+            - { label: 较小（0.85em）, value: 0.85em }
+            - { label: 标准（0.9em）, value: 0.9em }
+            - { label: 稍大（1em）, value: 1em }
+            - { label: 较大（1.1em）, value: 1.1em }
+            - { label: 特大（1.2em）, value: 1.2em }
+        - $formkit: switch
+          name: codeBlockLineNumbers
+          label: 代码块显示行号
+          value: true
+        - $formkit: select
+          name: codeBlockThemeDark
+          label: 代码块暗色主题
+          value: github-dark
+          help: 仅列出深色系主题，系统使用暗色模式时生效
+          options:
+            - { label: a11y-dark, value: a11y-dark }
+            - { label: agate, value: agate }
+            - { label: an-old-hope, value: an-old-hope }
+            - { label: androidstudio, value: androidstudio }
+            - { label: arta, value: arta }
+            - { label: atom-one-dark, value: atom-one-dark }
+            - { label: atom-one-dark-reasonable, value: atom-one-dark-reasonable }
+            - { label: codepen-embed, value: codepen-embed }
+            - { label: cybertopia-cherry, value: cybertopia-cherry }
+            - { label: cybertopia-dimmer, value: cybertopia-dimmer }
+            - { label: cybertopia-icecap, value: cybertopia-icecap }
+            - { label: cybertopia-saturated, value: cybertopia-saturated }
+            - { label: dark, value: dark }
+            - { label: devibeans, value: devibeans }
+            - { label: far, value: far }
+            - { label: felipec, value: felipec }
+            - { label: github-dark, value: github-dark }
+            - { label: github-dark-dimmed, value: github-dark-dimmed }
+            - { label: gml, value: gml }
+            - { label: gradient-dark, value: gradient-dark }
+            - { label: hybrid, value: hybrid }
+            - { label: ir-black, value: ir-black }
+            - { label: isbl-editor-dark, value: isbl-editor-dark }
+            - { label: kimbie-dark, value: kimbie-dark }
+            - { label: lioshi, value: lioshi }
+            - { label: monokai, value: monokai }
+            - { label: monokai-sublime, value: monokai-sublime }
+            - { label: night-owl, value: night-owl }
+            - { label: nnfx-dark, value: nnfx-dark }
+            - { label: nord, value: nord }
+            - { label: obsidian, value: obsidian }
+            - { label: panda-syntax-dark, value: panda-syntax-dark }
+            - { label: paraiso-dark, value: paraiso-dark }
+            - { label: pojoaque, value: pojoaque }
+            - { label: qtcreator-dark, value: qtcreator-dark }
+            - { label: rainbow, value: rainbow }
+            - { label: rose-pine, value: rose-pine }
+            - { label: rose-pine-moon, value: rose-pine-moon }
+            - { label: shades-of-purple, value: shades-of-purple }
+            - { label: srcery, value: srcery }
+            - { label: stackoverflow-dark, value: stackoverflow-dark }
+            - { label: sunburst, value: sunburst }
+            - { label: tokyo-night-dark, value: tokyo-night-dark }
+            - { label: tomorrow-night-blue, value: tomorrow-night-blue }
+            - { label: tomorrow-night-bright, value: tomorrow-night-bright }
+            - { label: vs-dark, value: vs-dark }
+            - { label: vs2015, value: vs2015 }
+            - { label: xt256, value: xt256 }

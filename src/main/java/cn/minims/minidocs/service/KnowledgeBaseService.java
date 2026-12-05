@@ -12,10 +12,10 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -40,6 +40,9 @@ import static org.springframework.data.domain.Sort.Order;
 import static run.halo.app.extension.index.query.Queries.and;
 import static run.halo.app.extension.index.query.Queries.contains;
 import static run.halo.app.extension.index.query.Queries.equal;
+import static run.halo.app.extension.index.query.Queries.greaterThan;
+import static run.halo.app.extension.index.query.Queries.in;
+import static run.halo.app.extension.index.query.Queries.lessThan;
 import static run.halo.app.extension.index.query.Queries.or;
 
 /**
@@ -49,6 +52,7 @@ import static run.halo.app.extension.index.query.Queries.or;
  */
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class KnowledgeBaseService {
 
     /**
@@ -796,16 +800,16 @@ public class KnowledgeBaseService {
      * 避免向普通用户泄露全站私有知识库/文档的聚合数量。
      */
     public Mono<KnowledgeBaseStatsDto> stats() {
+        var zone = java.time.ZoneId.systemDefault();
         var now = Instant.now();
-        var thisMonthStart = now.atOffset(java.time.ZoneOffset.UTC)
+        // 以服务器本地时区的自然月为边界，避免东八区在月初出现月份错位
+        var thisMonthStart = now.atZone(zone)
             .withDayOfMonth(1)
-            .withHour(0)
-            .withMinute(0)
-            .withSecond(0)
-            .withNano(0)
+            .toLocalDate()
+            .atStartOfDay(zone)
             .toInstant();
-        var lastMonthStart = thisMonthStart.atOffset(java.time.ZoneOffset.UTC)
-            .minus(1, java.time.temporal.ChronoUnit.MONTHS)
+        var lastMonthStart = thisMonthStart.atZone(zone)
+            .minusMonths(1)
             .toInstant();
 
         return currentAccess().flatMap(access -> client.listAll(KnowledgeBase.class,
@@ -813,22 +817,74 @@ public class KnowledgeBaseService {
             .filter(kb -> canAccess(kb, access.username(), access.manage()))
             .collectList()
             .flatMap(kbs -> {
-                var accessibleNames = Set.copyOf(kbs.stream()
+                var names = kbs.stream()
                     .map(kb -> kb.getMetadata().getName())
-                    .toList());
-                return client.listAll(KnowledgeBaseDoc.class, ListOptions.builder().build(),
-                        Sort.unsorted())
-                    .filter(doc -> accessibleNames.contains(doc.getSpec().getKnowledgeBaseName()))
-                    .collectList()
-                    .map(docs -> buildStats(kbs, docs, thisMonthStart, lastMonthStart));
+                    .toList();
+                // 文档正文体积大，不能再全量拉取；改为索引计数，避免大库场景下接口超时
+                return Mono.zip(
+                        countDocs(kbs),
+                        countDocsCreatedBetween(names, lastMonthStart, thisMonthStart),
+                        countDocsCreatedBetween(names, thisMonthStart, now))
+                    .map(tuple -> buildStats(kbs, tuple.getT1(), tuple.getT2(),
+                        tuple.getT3(), thisMonthStart, lastMonthStart));
             }));
     }
 
     /**
-     * 由可访问的知识库与文档列表构造统计 DTO。
+     * 统计指定知识库下的文档总数（走索引计数，不读取文档正文）。
+     * <p>索引计数异常时回退为知识库状态里维护的 {@code docCount}，避免整个统计接口失败。
      */
-    private KnowledgeBaseStatsDto buildStats(List<KnowledgeBase> kbs, List<KnowledgeBaseDoc> docs,
-        Instant thisMonthStart, Instant lastMonthStart) {
+    private Mono<Integer> countDocs(List<KnowledgeBase> kbs) {
+        if (kbs.isEmpty()) {
+            return Mono.just(0);
+        }
+        var names = kbs.stream()
+            .map(kb -> kb.getMetadata().getName())
+            .toList();
+        var options = ListOptions.builder()
+            .fieldQuery(in("spec.knowledgeBaseName", new java.util.ArrayList<Object>(names)))
+            .build();
+        return client.countBy(KnowledgeBaseDoc.class, options)
+            .map(Math::toIntExact)
+            .onErrorResume(e -> {
+                log.warn("统计文档总数失败，回退为知识库状态里的 docCount", e);
+                return Mono.just(kbs.stream()
+                    .mapToInt(kb -> kb.getStatus() == null
+                        || kb.getStatus().getDocCount() == null
+                        ? 0 : kb.getStatus().getDocCount())
+                    .sum());
+            });
+    }
+
+    /**
+     * 统计指定时间区间内创建的文档数（左闭右开）。
+     */
+    private Mono<Integer> countDocsCreatedBetween(List<String> kbNames, Instant fromInclusive,
+        Instant toExclusive) {
+        if (kbNames.isEmpty()) {
+            return Mono.just(0);
+        }
+        var options = ListOptions.builder()
+            .fieldQuery(and(
+                in("spec.knowledgeBaseName", new java.util.ArrayList<Object>(kbNames)),
+                greaterThan("metadata.creationTimestamp", fromInclusive, true),
+                lessThan("metadata.creationTimestamp", toExclusive, false)))
+            .build();
+        return client.countBy(KnowledgeBaseDoc.class, options)
+            .map(Math::toIntExact)
+            // 索引不支持时间比较时降级为 0，不影响其余统计项返回
+            .onErrorResume(e -> {
+                log.warn("按创建时间统计文档数量失败，环比按 0 处理", e);
+                return Mono.just(0);
+            });
+    }
+
+    /**
+     * 由可访问的知识库与文档计数构造统计 DTO。
+     */
+    private KnowledgeBaseStatsDto buildStats(List<KnowledgeBase> kbs, int docCount,
+        int lastMonthDocCount, int thisMonthDocCount, Instant thisMonthStart,
+        Instant lastMonthStart) {
         int total = kbs.size();
         int publicCount = (int) kbs.stream()
             .filter(kb -> Boolean.TRUE.equals(kb.getSpec().getPublicVisible()))
@@ -840,7 +896,6 @@ public class KnowledgeBaseService {
                 return state.enabled() && !state.expired();
             })
             .count();
-        int docCount = docs.size();
 
         int kbGrowth = (int) kbs.stream()
             .filter(kb -> isAfter(kb.getMetadata().getCreationTimestamp(), lastMonthStart)
@@ -852,14 +907,7 @@ public class KnowledgeBaseService {
             .count();
         kbGrowth = thisMonthKbs - kbGrowth;
 
-        int docGrowth = (int) docs.stream()
-            .filter(doc -> isAfter(doc.getMetadata().getCreationTimestamp(), lastMonthStart)
-                && isBefore(doc.getMetadata().getCreationTimestamp(), thisMonthStart))
-            .count();
-        int thisMonthDocs = (int) docs.stream()
-            .filter(doc -> isAfter(doc.getMetadata().getCreationTimestamp(), thisMonthStart))
-            .count();
-        docGrowth = thisMonthDocs - docGrowth;
+        int docGrowth = thisMonthDocCount - lastMonthDocCount;
 
         String publicRatio = total == 0 ? "0%" : (publicCount * 100 / total) + "%";
 

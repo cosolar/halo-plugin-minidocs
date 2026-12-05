@@ -500,6 +500,8 @@ async function loadStats() {
   try {
     const { data } = await axiosInstance.get(`${API_PREFIX}/knowledgebases/stats`);
     stats.value = data;
+  } catch {
+    // 统计失败不阻塞列表，保留上一次结果即可
   } finally {
     statsLoading.value = false;
   }

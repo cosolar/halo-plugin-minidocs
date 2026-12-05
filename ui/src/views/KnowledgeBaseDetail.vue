@@ -2118,11 +2118,21 @@ onMounted(async () => {
             <div class="toolbar-left">
               <!-- 视图切换：预览在前，编辑在后 -->
               <div class="view-toggle" :class="previewMode ? 'is-preview' : 'is-edit'">
-                <button :class="{ active: previewMode }" @click="previewMode = true">
+                <button
+                  type="button"
+                  :class="{ active: previewMode }"
+                  :aria-pressed="previewMode"
+                  @click="previewMode = true"
+                >
                   <IconEye class="toggle-icon" />
                   <span>预览</span>
                 </button>
-                <button :class="{ active: !previewMode }" @click="previewMode = false">
+                <button
+                  type="button"
+                  :class="{ active: !previewMode }"
+                  :aria-pressed="!previewMode"
+                  @click="previewMode = false"
+                >
                   <IconRiPencilFill class="toggle-icon" />
                   <span>编辑</span>
                 </button>
@@ -3656,25 +3666,20 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
-  height: 32px;
+  height: 34px;
   padding: 3px;
-  border-radius: 999px;
-  /* 毛玻璃轨道：半透明蓝调渐变 + 背景模糊 */
-  background: linear-gradient(
-    180deg,
-    rgba(226, 233, 243, 0.9) 0%,
-    rgba(244, 247, 252, 0.75) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 10px;
+  /* 纯色半透明轨道 + 背景模糊，保留原来的浅蓝灰配色 */
+  background: rgba(233, 239, 247, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.8);
   -webkit-backdrop-filter: blur(14px) saturate(180%);
   backdrop-filter: blur(14px) saturate(180%);
-  /* 轨道内凹：形成凹槽，选中块才会显得凸起 */
-  box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.12),
+  box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.1),
     inset 0 -1px 1px rgba(255, 255, 255, 0.9),
     0 1px 0 rgba(255, 255, 255, 0.8);
 }
 
-/* 滑动滑块：磨砂白玻璃，跟随选中项在两段之间平滑移动 */
+/* 选中滑块：纯色磨砂白，无渐变 */
 .view-toggle::before {
   content: "";
   position: absolute;
@@ -3683,17 +3688,16 @@ onMounted(async () => {
   box-sizing: border-box;
   width: calc((100% - 6px) / 2);
   height: calc(100% - 6px);
-  border-radius: 999px;
-  background: linear-gradient(180deg, #ffffff 0%, #f3f6fb 100%);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.9);
   border: 1px solid rgba(255, 255, 255, 0.95);
   -webkit-backdrop-filter: blur(10px) saturate(160%);
   backdrop-filter: blur(10px) saturate(160%);
-  /* 选中块凸起：中性灰投影 + 顶部高光 + 底部内阴影 */
   box-shadow: 0 3px 6px rgba(15, 23, 42, 0.18),
     0 1px 2px rgba(15, 23, 42, 0.12),
     inset 0 1px 0 rgba(255, 255, 255, 1),
     inset 0 -1px 2px rgba(15, 23, 42, 0.06);
-  transition: transform 0.3s cubic-bezier(0.34, 1.28, 0.64, 1);
+  transition: transform 0.38s cubic-bezier(0.34, 1.2, 0.64, 1);
 }
 
 .view-toggle.is-edit::before {
@@ -3706,17 +3710,17 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.25rem;
-  width: 3.5rem;
+  gap: 0.375rem;
+  width: 4rem;
   height: 100%;
   padding: 0;
   font-size: 0.8125rem;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.02em;
   color: #64748b;
   background: transparent;
   border: none;
-  border-radius: 999px;
+  border-radius: 7px;
   cursor: pointer;
   transition: color 0.25s ease;
 }
@@ -3726,8 +3730,8 @@ onMounted(async () => {
 }
 
 .view-toggle button:focus-visible {
-  outline: 2px solid rgba(47, 111, 237, 0.45);
-  outline-offset: 1px;
+  outline: 2px solid rgba(11, 135, 253, 0.55);
+  outline-offset: 2px;
 }
 
 .view-toggle button.active {
@@ -3735,9 +3739,26 @@ onMounted(async () => {
 }
 
 .view-toggle .toggle-icon {
-  width: 0.8125rem;
-  height: 0.8125rem;
+  width: 0.9375rem;
+  height: 0.9375rem;
   flex: 0 0 auto;
+  transition: transform 0.25s ease;
+}
+
+.view-toggle button.active .toggle-icon {
+  transform: scale(1.08);
+}
+
+.view-toggle button:hover:not(.active) .toggle-icon {
+  transform: translateY(-1px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-toggle::before,
+  .view-toggle button,
+  .view-toggle .toggle-icon {
+    transition: none;
+  }
 }
 
 /* ========== 设置抽屉 ========== */

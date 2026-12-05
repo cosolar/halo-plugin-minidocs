@@ -1,10 +1,12 @@
 <p align="center">
-  <img src="docs/images/logo.png" height="150" alt="logo.png" />
+  <img src="docs/images/minidocs-logo.png" width="350" alt="minidocs-logo.png" />
 </p>
 
-<h1 align="center">MiniDocs 知识库</h1>
+<h1 align="center">极简智库 · MiniDocs</h1>
 
-MiniDocs 是一款专为 Halo 开源建站平台打造的轻量化、高性能知识库插件，主打多知识库独立管理、树形文档架构、原生 Markdown 创作、精细化分类标签与权限管控能力。无需复杂部署，即可快速为个人博主、小型团队、工作室搭建专属结构化知识库，完美适配笔记归档、项目文档、教程手册、团队协作资料等各类内容场景，丰富 Halo 平台知识库文档管理相关插件库。
+MiniDocs 是一款专为 Halo 开源建站平台打造的轻量化、高性能**知识库插件**，主打多知识库独立管理、树形文档架构、原生 Markdown 创作、精细化分类标签与权限管控能力。无需复杂部署，即可快速为个人博主、小型团队、工作室搭建专属结构化知识库，完美适配笔记归档、项目文档、教程手册、团队协作资料等各类内容场景，丰富 Halo 平台知识库文档管理相关插件库。
+
+**提供命令行工具 minidocs-cli，支持 Claude Code、OpenAI Codex、TRAE、OpenCode、GitHub Copilot 等20余款 AI 编程智能体，使用 Skills 对 MiniDocs 知识库及文档进行直接管理。**
 
 ![js.png](docs/images/js.png)
 
