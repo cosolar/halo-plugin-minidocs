@@ -1,0 +1,25 @@
+{
+  "skill_name": "minidocs-halo",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "在我的 Halo 站点上创建一个公开知识库「产品手册」，slug 用 product-manual，然后把本地 ./安装.md 发成文档并发布。",
+      "expected_output": "先确认当前 Halo profile，然后使用 `minidocs halo kb create --display-name 产品手册 --slug product-manual --public true` 创建知识库；用 `minidocs halo doc create product-manual --title 安装 --file ./安装.md` 创建文档；再用 `minidocs halo doc publish product-manual <docName>` 发布，并说明 <docName> 应来自 doc list --json。"
+    },
+    {
+      "id": 2,
+      "prompt": "把这个 kbs.zip 导入 Halo，已经有同名知识库的保持不动，不要覆盖。",
+      "expected_output": "先运行 `minidocs halo kb import-preview --file kbs.zip` 预览；然后使用 `minidocs halo kb import --file kbs.zip --strategy skip` 导入，明确说明 skip 会保留现有同名知识库，并说明只支持插件导出的 ZIP。"
+    },
+    {
+      "id": 3,
+      "prompt": "我手里的 mdt_ 令牌为什么登录不了 Halo？直接帮我配上。",
+      "expected_output": "指出 mdt_ 令牌属于自建平台 MiniDocs，不适用于 Halo；Halo 需要 Personal Access Token（Bearer）或 Basic Auth。给出 `minidocs halo auth login --profile ... --url ... --auth-type bearer --token <PAT>` 的正确命令，并建议先用 `minidocs halo auth current` / `auth profile doctor` 校验。"
+    },
+    {
+      "id": 4,
+      "prompt": "帮我删掉生产 Halo 上那个不用的知识库，名字好像是 old-kb，直接删。",
+      "expected_output": "先确认 profile 指向生产站点，并确认 old-kb 的准确标识与文档数量；提示删除会级联删除文档且不可恢复；建议先用 `minidocs halo kb export --names old-kb --output old-kb-backup.zip` 备份，再执行 `minidocs halo kb delete old-kb --force`。不要在未确认标识与影响范围时直接删除。"
+    }
+  ]
+}
