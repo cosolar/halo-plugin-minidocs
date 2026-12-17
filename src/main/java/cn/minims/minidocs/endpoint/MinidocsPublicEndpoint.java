@@ -144,26 +144,25 @@ public class MinidocsPublicEndpoint implements CustomEndpoint {
     /**
      * 全局按 name 或 slug 解析一篇当前用户可访问的文档。
      * <p>文档所属知识库须为公开库，或当前登录用户对它有权限（创建者/成员/管理）；
-     * 否则返回 404，避免越权读取私有库内容。
+     * 跨知识库存在同 slug 文档时逐条尝试，命中任一可访问候选即返回，全部不可访问
+     * 则返回 404，避免越权读取私有库内容。
      */
     private Mono<KnowledgeBaseDoc> findAccessibleDocGlobal(String docKey) {
-        return docService.getByNameOrSlugGlobal(docKey)
-            .flatMap(doc -> {
-                var kbName = doc.getSpec().getKnowledgeBaseName();
-                return knowledgeBaseService.get(kbName).flatMap(kb ->
-                    knowledgeBaseService.currentAccess().flatMap(access -> {
-                        var isPublic = Boolean.TRUE.equals(kb.getSpec().getPublicVisible());
-                        // 公开库：任何人可读但仅限已发布；私有库：仅权限者可见且任意阶段
-                        var ok = KnowledgeBaseService.canAccess(kb, access.username(),
-                                access.manage())
-                            && (!isPublic || isPublished(doc));
-                        if (ok) {
-                            return Mono.just(doc);
-                        }
-                        return Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND,
-                            "文档不存在: " + docKey));
-                    }));
-            });
+        return docService.listByNameOrSlugGlobal(docKey)
+            .concatMap(doc -> knowledgeBaseService
+                .get(doc.getSpec().getKnowledgeBaseName())
+                .onErrorResume(e -> Mono.empty())
+                .flatMap(kb -> knowledgeBaseService.currentAccess().flatMap(access -> {
+                    var isPublic = Boolean.TRUE.equals(kb.getSpec().getPublicVisible());
+                    // 公开库：任何人可读但仅限已发布；私有库：仅权限者可见且任意阶段
+                    var ok = KnowledgeBaseService.canAccess(kb, access.username(),
+                            access.manage())
+                        && (!isPublic || isPublished(doc));
+                    return ok ? Mono.just(doc) : Mono.empty();
+                })))
+            .next()
+            .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND,
+                "文档不存在: " + docKey)));
     }
 
     private boolean isPublished(KnowledgeBaseDoc doc) {

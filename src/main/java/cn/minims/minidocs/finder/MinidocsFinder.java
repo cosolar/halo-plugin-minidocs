@@ -131,10 +131,13 @@ public class MinidocsFinder {
      * 按 slug 查询已发布文档（所属知识库必须可访问）。
      */
     public Mono<KnowledgeBaseDoc> getDocBySlug(String slug) {
-        return docService.getPublishedDocBySlug(slug)
-            .flatMap(doc -> resolveAccessible(doc.getSpec().getKnowledgeBaseName())
+        // slug 仅知识库内唯一，跨库重名时可能有多个候选：逐条校验所属知识库访问权限，
+        // 取第一个可访问的已发布文档，全部不可访问则返回空。
+        return docService.listPublishedBySlug(slug)
+            .concatMap(doc -> resolveAccessible(doc.getSpec().getKnowledgeBaseName())
                 .flatMap(kb -> canAccess(kb)
-                    .map(ok -> ok ? doc : null)));
+                    .map(ok -> ok ? doc : null)))
+            .next();
     }
 
     /**

@@ -134,6 +134,31 @@ const wordCount = computed(() =>
   docForm.markdown ? docForm.markdown.replace(/\s/g, "").length : 0
 );
 
+// 别名（slug）冲突检测：同一知识库内其他文档已使用该 slug 时返回冲突文档标题
+const slugConflict = computed(() => {
+  const slug = docForm.slug.trim();
+  if (!slug || !selected.value || slug === (doc.value?.spec.slug || "")) {
+    return "";
+  }
+  let conflict = "";
+  const walk = (nodes: DocTreeNode[]) => {
+    for (const node of nodes) {
+      if (conflict) {
+        return;
+      }
+      if (node.name !== selected.value?.name && node.slug === slug) {
+        conflict = node.title;
+        return;
+      }
+      if (node.children?.length) {
+        walk(node.children);
+      }
+    }
+  };
+  walk(tree.value);
+  return conflict;
+});
+
 // Markdown 编辑器引用（懒加载组件）
 const markdownEditorRef = ref<{
   getContent: () => string;
@@ -1694,6 +1719,10 @@ async function saveSettings() {
   if (!selected.value || !doc.value) {
     return;
   }
+  if (slugConflict.value) {
+    Toast.warning(`别名（slug）已被文档「${slugConflict.value}」使用，请更换`);
+    return;
+  }
   saving.value = true;
   try {
     const markdown = markdownEditorRef.value?.getContent() || docForm.markdown;
@@ -1723,6 +1752,10 @@ async function saveSettings() {
       doc.value.spec = payload.spec;
     }
     await loadTree();
+  } catch (err) {
+    const detail = (err as { response?: { data?: { detail?: string } } })?.response
+      ?.data?.detail;
+    Toast.error(detail || "保存失败，请重试");
   } finally {
     saving.value = false;
   }
@@ -2374,8 +2407,16 @@ onMounted(async () => {
             </div>
             <div class="form-field">
               <label>别名（slug）</label>
-              <input v-model="docForm.slug" type="text" placeholder="doc-xxx" />
-              <p class="help-text">用于生成文档的唯一链接地址</p>
+              <input
+                v-model="docForm.slug"
+                type="text"
+                placeholder="doc-xxx"
+                :class="{ 'input-error': slugConflict }"
+              />
+              <p v-if="slugConflict" class="help-text error-text">
+                该别名已被文档「{{ slugConflict }}」使用，请更换其他别名
+              </p>
+              <p v-else class="help-text">用于生成文档的唯一链接地址，同一知识库内不可重复</p>
             </div>
             <div class="form-field">
               <label>排序权重</label>
@@ -3864,6 +3905,19 @@ onMounted(async () => {
 .help-text {
   font-size: 0.75rem;
   color: #bfbfbf;
+}
+
+.form-field .error-text {
+  color: #dc2626;
+}
+
+.form-field input.input-error {
+  border-color: #dc2626;
+}
+
+.form-field input.input-error:focus {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.12);
 }
 
 /* 标签输入 */

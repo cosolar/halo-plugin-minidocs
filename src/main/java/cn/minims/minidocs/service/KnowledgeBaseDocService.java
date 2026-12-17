@@ -171,14 +171,39 @@ public class KnowledgeBaseDocService {
                 spec.setAuthor(existing.getSpec().getAuthor());
             }
             spec.setCreationTime(existing.getSpec().getCreationTime());
-            existing.setSpec(spec);
-            spec.setUpdateTime(Instant.now());
-            if (PHASE_PUBLISHED.equals(spec.getPhase()) && spec.getPublishTime() == null) {
-                spec.setPublishTime(Instant.now());
-            }
-            return client.update(existing)
-                .flatMap(updated -> knowledgeBaseService.touch(kbName).thenReturn(updated));
+            // slug 在知识库内唯一：仅当显式修改 slug 时校验冲突（排除自身），
+            // 未修改或清空时不校验，避免误伤仅保存正文/设置等场景
+            var existingSlug = existing.getSpec().getSlug();
+            Mono<Void> slugCheck = !StringUtils.hasText(spec.getSlug())
+                || Objects.equals(spec.getSlug(), existingSlug)
+                ? Mono.empty()
+                : checkSlugAvailable(kbName, spec.getSlug()).then();
+            return slugCheck.then(Mono.defer(() -> {
+                existing.setSpec(spec);
+                spec.setUpdateTime(Instant.now());
+                if (PHASE_PUBLISHED.equals(spec.getPhase())
+                    && spec.getPublishTime() == null) {
+                    spec.setPublishTime(Instant.now());
+                }
+                return client.update(existing)
+                    .flatMap(updated -> knowledgeBaseService.touch(kbName).thenReturn(updated));
+            }));
         });
+    }
+
+    /**
+     * 校验 slug 在知识库内未被其它文档占用，冲突时返回 400。
+     */
+    private Mono<String> checkSlugAvailable(String kbName, String slug) {
+        return client.listBy(KnowledgeBaseDoc.class,
+                ListOptions.builder().fieldQuery(and(
+                    equal("spec.knowledgeBaseName", kbName),
+                    equal("spec.slug", slug))).build(),
+                PageRequestImpl.of(1, 1))
+            .flatMap(result -> result.getItems().isEmpty()
+                ? Mono.just(slug)
+                : Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "文档别名已存在: " + slug)));
     }
 
     /**
@@ -415,31 +440,54 @@ public class KnowledgeBaseDocService {
      * 无刷新切换文档时不会因标识形式不同而返回 404。仍严格限制为已发布文档。
      */
     public Mono<KnowledgeBaseDoc> getPublishedDocBySlug(String slug) {
-        Mono<KnowledgeBaseDoc> bySlug = client.listBy(KnowledgeBaseDoc.class,
-                ListOptions.builder().fieldQuery(and(
-                    equal("spec.slug", slug),
-                    equal("spec.phase", PHASE_PUBLISHED))).build(),
-                PageRequestImpl.of(1, 1))
-            .flatMap(result -> result.getItems().stream().findFirst()
-                .map(Mono::just)
-                .orElseGet(Mono::empty));
-        Mono<KnowledgeBaseDoc> byName = client.fetch(KnowledgeBaseDoc.class, slug)
-            .filter(doc -> PHASE_PUBLISHED.equals(doc.getSpec().getPhase()))
-            .onErrorResume(e -> Mono.empty());
-        return bySlug
-            .switchIfEmpty(byName)
+        return listPublishedBySlug(slug)
+            .next()
             .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND,
                 "文档不存在: " + slug)));
     }
 
     /**
+     * 按 slug 查询所有已发布文档（跨知识库全局查询，按元数据名称稳定排序）。
+     *
+     * <p>slug 仅在单个知识库内唯一，跨库重名时可能命中多条，调用方需结合访问权限
+     * 逐条判定，不能只取第一条。slug 未命中时按 metadata.name 兜底（文档树输出的
+     * {@code data-slug} 在未配置 slug 时会回退成 metadata.name）。
+     */
+    public Flux<KnowledgeBaseDoc> listPublishedBySlug(String slug) {
+        Flux<KnowledgeBaseDoc> bySlug = client.listAll(KnowledgeBaseDoc.class,
+            ListOptions.builder().fieldQuery(and(
+                equal("spec.slug", slug),
+                equal("spec.phase", PHASE_PUBLISHED))).build(),
+            Sort.by(Order.asc("metadata.name")));
+        Mono<KnowledgeBaseDoc> byName = client.fetch(KnowledgeBaseDoc.class, slug)
+            .filter(doc -> PHASE_PUBLISHED.equals(doc.getSpec().getPhase()))
+            .onErrorResume(e -> Mono.empty());
+        return bySlug.switchIfEmpty(byName.flux());
+    }
+
+    /**
      * 按所属知识库与 slug 查询已发布文档（公开接口使用）。
      *
-     * <p>额外校验文档归属指定的知识库，避免 slug 在多个知识库中冲突时返回错误文档。
+     * <p>slug 仅在单个知识库内唯一，查询必须带上知识库条件，不能先全局取一条再按
+     * 知识库过滤——否则其他知识库存在同 slug 文档时会误命中并被过滤成 404。
+     * 与 {@link #getPublishedDocBySlug(String)} 一致，slug 未命中时按 metadata.name 兜底。
      */
     public Mono<KnowledgeBaseDoc> getPublishedDocBySlug(String kbName, String docSlug) {
-        return getPublishedDocBySlug(docSlug)
-            .filter(doc -> Objects.equals(kbName, doc.getSpec().getKnowledgeBaseName()))
+        Mono<KnowledgeBaseDoc> bySlug = client.listBy(KnowledgeBaseDoc.class,
+                ListOptions.builder().fieldQuery(and(
+                    equal("spec.knowledgeBaseName", kbName),
+                    equal("spec.slug", docSlug),
+                    equal("spec.phase", PHASE_PUBLISHED))).build(),
+                PageRequestImpl.of(1, 1))
+            .flatMap(result -> result.getItems().stream().findFirst()
+                .map(Mono::just)
+                .orElseGet(Mono::empty));
+        Mono<KnowledgeBaseDoc> byName = client.fetch(KnowledgeBaseDoc.class, docSlug)
+            .filter(doc -> Objects.equals(kbName, doc.getSpec().getKnowledgeBaseName())
+                && PHASE_PUBLISHED.equals(doc.getSpec().getPhase()))
+            .onErrorResume(e -> Mono.empty());
+        return bySlug
+            .switchIfEmpty(byName)
             .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND,
                 "文档不存在: " + docSlug)));
     }
@@ -469,23 +517,18 @@ public class KnowledgeBaseDocService {
     }
 
     /**
-     * 全局按名称或 slug 获取文档（含草稿等任意阶段），供「已登录且有权限」的全局读取接口使用。
-     * <p>先按 {@code metadata.name} 精确定位，未命中再退回按 {@code spec.slug} 全局查询；
-     * 文档所属知识库的可见性由调用方另行校验。</p>
+     * 全局按名称或 slug 列出候选文档（含草稿等任意阶段），供全局读取接口按权限筛选。
+     * <p>先按 {@code metadata.name} 精确定位（全局唯一，命中即止）；未命中再按
+     * {@code spec.slug} 跨知识库查询并返回全部候选，避免多个知识库存在同 slug 文档时
+     * 只随机取到一条，导致权限过滤后误判 404 或返回错误文档。
+     * 文档所属知识库的可见性由调用方逐条校验。</p>
      */
-    public Mono<KnowledgeBaseDoc> getByNameOrSlugGlobal(String key) {
+    public Flux<KnowledgeBaseDoc> listByNameOrSlugGlobal(String key) {
         return client.fetch(KnowledgeBaseDoc.class, key)
-            .switchIfEmpty(findGlobalBySlug(key));
-    }
-
-    private Mono<KnowledgeBaseDoc> findGlobalBySlug(String slug) {
-        return client.listBy(KnowledgeBaseDoc.class,
-                ListOptions.builder().fieldQuery(equal("spec.slug", slug)).build(),
-                PageRequestImpl.of(1, 1))
-            .flatMap(result -> result.getItems().stream().findFirst()
-                .map(Mono::just)
-                .orElseGet(() -> Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND,
-                    "文档不存在: " + slug))));
+            .flux()
+            .switchIfEmpty(client.listAll(KnowledgeBaseDoc.class,
+                ListOptions.builder().fieldQuery(equal("spec.slug", key)).build(),
+                Sort.by(Order.asc("metadata.name"))));
     }
 
     /**
