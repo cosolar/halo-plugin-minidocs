@@ -98,13 +98,13 @@ function onPaste(event: ClipboardEvent) {
   margin-bottom: 0.25rem;
   font-size: 0.875rem;
   font-weight: 500;
-  color: #374151;
+  color: var(--md-fg-secondary);
 }
 
 .tag-input-help {
   margin: 0 0 0.5rem 0;
   font-size: 0.75rem;
-  color: #6b7280;
+  color: var(--md-fg-muted);
   line-height: 1.25;
 }
 
@@ -115,15 +115,15 @@ function onPaste(event: ClipboardEvent) {
   gap: 0.5rem;
   min-height: 2.5rem;
   padding: 0.375rem 0.75rem;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--md-border);
   border-radius: 0.375rem;
-  background: #ffffff;
+  background: var(--md-surface);
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .tag-input-box:focus-within {
-  border-color: #3b82f6;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.15);
+  border-color: var(--md-info);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-info) 15%, transparent);
 }
 
 .tag-input-chip {
@@ -133,9 +133,9 @@ function onPaste(event: ClipboardEvent) {
   padding: 0.25rem 0.5rem;
   font-size: 0.75rem;
   font-weight: 500;
-  color: #1f2937;
-  background: #f3f4f6;
-  border: 1px solid #e5e7eb;
+  color: var(--md-fg);
+  background: var(--md-surface-muted);
+  border: 1px solid var(--md-border);
   border-radius: 0.25rem;
   line-height: 1;
 }
@@ -148,12 +148,12 @@ function onPaste(event: ClipboardEvent) {
   margin: 0;
   border: none;
   background: transparent;
-  color: #9ca3af;
+  color: var(--md-fg-subtle);
   cursor: pointer;
 }
 
 .tag-input-remove:hover {
-  color: #ef4444;
+  color: var(--md-danger);
 }
 
 .tag-input-field {
@@ -163,11 +163,11 @@ function onPaste(event: ClipboardEvent) {
   border: none;
   outline: none;
   font-size: 0.875rem;
-  color: #374151;
+  color: var(--md-fg-secondary);
   background: transparent;
 }
 
 .tag-input-field::placeholder {
-  color: #9ca3af;
+  color: var(--md-fg-subtle);
 }
 </style>

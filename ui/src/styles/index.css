@@ -1,5 +1,90 @@
-/* 注意：不得在 :root 上覆盖 --colors-primary 等全局设计变量，以免污染 Halo 原生页面。
-   如确需自定义配色，应将变量限定在插件自身页面根节点（如 .knowledge-base-list）。 */
+/* 注意：不得在 :root 上覆盖 --colors-primary、--ui-color-* 等 Halo 全局设计变量，以免污染 Halo 原生页面。
+   这里只定义插件自有的 --md-* 语义变量，并在其内部引用 Halo 设计令牌（旧版 Halo 自动回退浅色值）。 */
+
+/* MiniDocs 控制台语义色：
+   Halo 2.28+ 提供 --ui-color-* 设计令牌，并由 html[data-theme]（light/dark）与
+   html[data-theme-preset]（default/flexoki/catppuccin/graphite）自动切换。
+   插件所有表面、文字、边框与状态色统一走这组变量，即可跟随控制台外观与主题预设。 */
+:root {
+  --md-bg: var(--ui-color-background, #f9fafb);
+  --md-surface: var(--ui-color-surface, #ffffff);
+  --md-surface-subtle: var(--ui-color-surface-subtle, #f9fafb);
+  --md-surface-muted: var(--ui-color-surface-muted, #f3f4f6);
+  --md-surface-elevated: var(--ui-color-surface-elevated, #ffffff);
+  --md-border: var(--ui-color-border, #e5e7eb);
+  --md-border-strong: var(--ui-color-border-strong, #d1d5db);
+  --md-fg: var(--ui-color-foreground, #111827);
+  --md-fg-secondary: var(--ui-color-foreground-secondary, #374151);
+  --md-fg-muted: var(--ui-color-foreground-muted, #6b7280);
+  --md-fg-subtle: var(--ui-color-foreground-subtle, #9ca3af);
+  --md-fg-inverse: var(--ui-color-foreground-inverse, #ffffff);
+
+  --md-primary: var(--ui-color-primary, #10b981);
+  --md-primary-fg: var(--ui-color-primary-foreground, #ffffff);
+  --md-success: var(--ui-color-success, #16a34a);
+  --md-success-fg: var(--ui-color-success-foreground, #ffffff);
+  --md-warning: var(--ui-color-warning, #d97706);
+  --md-warning-fg: var(--ui-color-warning-foreground, #ffffff);
+  --md-danger: var(--ui-color-danger, #dc2626);
+  --md-danger-fg: var(--ui-color-danger-foreground, #ffffff);
+  --md-info: var(--ui-color-info, #3b82f6);
+  --md-info-fg: var(--ui-color-info-foreground, #ffffff);
+
+  /* 柔和底色 / 描边 / 强调文字：语义色与表面色混合，深浅模式下自动保持对比度 */
+  --md-primary-soft: color-mix(in srgb, var(--md-primary) 12%, var(--md-surface));
+  --md-primary-soft-hover: color-mix(in srgb, var(--md-primary) 20%, var(--md-surface));
+  --md-primary-border: color-mix(in srgb, var(--md-primary) 30%, var(--md-surface));
+  --md-primary-ink: color-mix(in srgb, var(--md-primary) 78%, var(--md-fg));
+  --md-success-soft: color-mix(in srgb, var(--md-success) 12%, var(--md-surface));
+  --md-success-border: color-mix(in srgb, var(--md-success) 30%, var(--md-surface));
+  --md-success-ink: color-mix(in srgb, var(--md-success) 78%, var(--md-fg));
+  --md-warning-soft: color-mix(in srgb, var(--md-warning) 14%, var(--md-surface));
+  --md-warning-soft-hover: color-mix(in srgb, var(--md-warning) 22%, var(--md-surface));
+  --md-warning-border: color-mix(in srgb, var(--md-warning) 32%, var(--md-surface));
+  --md-warning-ink: color-mix(in srgb, var(--md-warning) 74%, var(--md-fg));
+  --md-danger-soft: color-mix(in srgb, var(--md-danger) 12%, var(--md-surface));
+  --md-danger-soft-hover: color-mix(in srgb, var(--md-danger) 20%, var(--md-surface));
+  --md-danger-border: color-mix(in srgb, var(--md-danger) 30%, var(--md-surface));
+  --md-danger-ink: color-mix(in srgb, var(--md-danger) 80%, var(--md-fg));
+  --md-info-soft: color-mix(in srgb, var(--md-info) 12%, var(--md-surface));
+  --md-info-soft-hover: color-mix(in srgb, var(--md-info) 20%, var(--md-surface));
+  --md-info-border: color-mix(in srgb, var(--md-info) 30%, var(--md-surface));
+  --md-info-ink: color-mix(in srgb, var(--md-info) 78%, var(--md-fg));
+
+  /* 主题预设未覆盖的紫色系（统计图标、复制操作图标） */
+  --md-purple: #8b5cf6;
+
+  /* 无封面时的占位渐变：浅色保留原有淡蓝绿，深色自动压暗 */
+  --md-cover-fallback: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--md-info) 13%, var(--md-surface)) 0%,
+    color-mix(in srgb, var(--md-info) 9%, var(--md-surface)) 46%,
+    color-mix(in srgb, var(--md-success) 11%, var(--md-surface)) 100%
+  );
+}
+
+[data-theme="dark"] {
+  --md-purple: #a78bfa;
+}
+
+/* 让插件页面内的原生控件（下拉框、滚动条等）也跟随深色外观 */
+[data-theme="dark"] .knowledge-base-list,
+[data-theme="dark"] .kb-detail {
+  color-scheme: dark;
+}
+
+/* 列表页状态图标颜色（跟随语义色） */
+.md-status-info {
+  color: var(--md-info);
+}
+
+.md-status-success {
+  color: var(--md-success);
+}
+
+.md-status-warning {
+  color: var(--md-warning);
+}
 
 /*
  * 代码块高亮兜底配色（ByteMD 使用 highlight.js，.hljs-* 类）。
@@ -7,12 +92,12 @@
  */
 .minidocs-preview-theme .hljs {
   background: transparent;
-  color: #24292f;
+  color: var(--md-fg);
 }
 
 .minidocs-preview-theme .hljs-comment,
 .minidocs-preview-theme .hljs-quote {
-  color: #6e7781;
+  color: var(--md-fg-muted);
   font-style: italic;
 }
 
@@ -20,14 +105,14 @@
 .minidocs-preview-theme .hljs-selector-tag,
 .minidocs-preview-theme .hljs-doctag,
 .minidocs-preview-theme .hljs-template-tag {
-  color: #cf222e;
+  color: var(--md-danger);
 }
 
 .minidocs-preview-theme .hljs-string,
 .minidocs-preview-theme .hljs-regexp,
 .minidocs-preview-theme .hljs-addition,
 .minidocs-preview-theme .hljs-attribute {
-  color: #0a3069;
+  color: var(--md-info);
 }
 
 .minidocs-preview-theme .hljs-number,
@@ -36,7 +121,7 @@
 .minidocs-preview-theme .hljs-bullet,
 .minidocs-preview-theme .hljs-variable,
 .minidocs-preview-theme .hljs-template-variable {
-  color: #953800;
+  color: var(--md-warning);
 }
 
 .minidocs-preview-theme .hljs-title,
@@ -44,40 +129,40 @@
 .minidocs-preview-theme .hljs-title.function_,
 .minidocs-preview-theme .hljs-section,
 .minidocs-preview-theme .hljs-meta {
-  color: #8250df;
+  color: var(--md-purple);
 }
 
 .minidocs-preview-theme .hljs-type,
 .minidocs-preview-theme .hljs-title.class_,
 .minidocs-preview-theme .hljs-built_in {
-  color: #0550ae;
+  color: var(--md-info);
 }
 
 .minidocs-preview-theme .hljs-params,
 .minidocs-preview-theme .hljs-punctuation,
 .minidocs-preview-theme .hljs-operator {
-  color: #24292f;
+  color: var(--md-fg);
 }
 
 .minidocs-preview-theme .hljs-function,
 .minidocs-preview-theme .hljs-title.function_ {
-  color: #8250df;
+  color: var(--md-purple);
 }
 
 .minidocs-preview-theme .hljs-attr,
 .minidocs-preview-theme .hljs-selector-attr,
 .minidocs-preview-theme .hljs-selector-pseudo {
-  color: #116329;
+  color: var(--md-success-ink);
 }
 
 .minidocs-preview-theme .hljs-name,
 .minidocs-preview-theme .hljs-tag {
-  color: #116329;
+  color: var(--md-success-ink);
 }
 
 .minidocs-preview-theme .hljs-deletion {
-  color: #82071e;
-  background: #ffebe9;
+  color: var(--md-danger-ink);
+  background: var(--md-danger-soft);
 }
 
 .minidocs-preview-theme .hljs-emphasis {

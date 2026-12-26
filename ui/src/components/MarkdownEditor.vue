@@ -132,9 +132,37 @@ function extendJavaGrammar(language: (hljs: any) => any) {
 // ByteMD 官方 mermaid 插件自带 mermaid 10.9.8，且对多个代码块并发渲染，
 // 并发时 mermaid 全局状态会互相污染，偶发地报 “Syntax error in text”。
 // 这里保留插件的工具栏能力，但改用项目内的 mermaid 11 串行渲染，避免误报。
-let mermaidReady = false;
 let mermaidQueue: Promise<void> = Promise.resolve();
 let mermaidSeq = 0;
+
+// 串行排队渲染，避免同一时刻多个 mermaid 实例争用全局配置；
+// 每次渲染前按当前控制台深浅模式初始化，主题切换后重渲染即可跟随。
+function enqueueMermaidRender(container: HTMLElement, source: string) {
+  mermaidQueue = mermaidQueue.then(async () => {
+    try {
+      mermaidDiagram.initialize({
+        startOnLoad: false,
+        theme: isDarkActive() ? "dark" : "default",
+      });
+      const { svg } = await mermaidDiagram.render(
+        `bytemd-mermaid-${Date.now()}-${++mermaidSeq}`,
+        source
+      );
+      container.innerHTML = svg;
+    } catch (err) {
+      console.error("Mermaid 渲染失败", err);
+    }
+  });
+}
+
+function rerenderMermaid() {
+  const containers = wrapperRef.value?.querySelectorAll<HTMLElement>(
+    ".bytemd-mermaid[data-mermaid-source]"
+  );
+  containers?.forEach((container) => {
+    enqueueMermaidRender(container, container.dataset.mermaidSource || "");
+  });
+}
 
 function createMermaidPlugin(): BytemdPlugin {
   const base = mermaidPluginFactory();
@@ -145,10 +173,6 @@ function createMermaidPlugin(): BytemdPlugin {
         "pre > code.language-mermaid"
       );
       if (!codes.length) return;
-      if (!mermaidReady) {
-        mermaidDiagram.initialize({ startOnLoad: false, theme: "default" });
-        mermaidReady = true;
-      }
       codes.forEach((code) => {
         const pre = code.parentElement;
         if (!pre) return;
@@ -156,19 +180,9 @@ function createMermaidPlugin(): BytemdPlugin {
         const container = document.createElement("div");
         container.className = "bytemd-mermaid";
         container.style.lineHeight = "initial";
+        container.dataset.mermaidSource = source;
         pre.replaceWith(container);
-        // 串行排队渲染，避免同一时刻多个 mermaid 实例争用全局配置
-        mermaidQueue = mermaidQueue.then(async () => {
-          try {
-            const { svg } = await mermaidDiagram.render(
-              `bytemd-mermaid-${Date.now()}-${++mermaidSeq}`,
-              source
-            );
-            container.innerHTML = svg;
-          } catch (err) {
-            console.error("Mermaid 渲染失败", err);
-          }
-        });
+        enqueueMermaidRender(container, source);
       });
     },
   };
@@ -422,8 +436,15 @@ function syncHighlightThemeVars() {
     const style = window.getComputedStyle(probe);
     const root = wrapperRef.value;
     if (root) {
-      root.style.setProperty("--md-code-bg", style.backgroundColor || "#ffffff");
-      root.style.setProperty("--md-code-color", style.color || "#24292e");
+      const rootStyle = window.getComputedStyle(root);
+      root.style.setProperty(
+        "--md-code-bg",
+        style.backgroundColor || rootStyle.getPropertyValue("--md-surface") || "#ffffff"
+      );
+      root.style.setProperty(
+        "--md-code-color",
+        style.color || rootStyle.getPropertyValue("--md-fg") || "#24292e"
+      );
     }
   } finally {
     probe.remove();
@@ -450,6 +471,7 @@ function applyHighlightTheme(theme?: string) {
 function handleDarkModeChange() {
   if (!disposed) {
     applyHighlightTheme(activeCodeTheme());
+    rerenderMermaid();
   }
 }
 
@@ -503,15 +525,15 @@ defineExpose({
 
 <style scoped>
 .markdown-editor-wrapper {
-  --md-code-bg: #ffffff;
-  --md-code-color: #24292e;
+  --md-code-bg: var(--md-surface);
+  --md-code-color: var(--md-fg);
   --md-code-font-size: 0.9em;
   --md-code-line-height: 1.7;
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-  background: #ffffff;
+  background: var(--md-surface);
 }
 
 /* ByteMD 的高度链是固定高度式的：
@@ -533,21 +555,155 @@ defineExpose({
   height: 100vh;
   z-index: 1000;
   border: none;
-  background: #ffffff;
+  background: var(--md-surface);
 }
 
 .markdown-editor-wrapper :deep(.bytemd-toolbar) {
-  background: #fafbfc;
+  background: var(--md-surface-subtle);
+  border-bottom-color: var(--md-border);
 }
 
 .markdown-editor-wrapper :deep(.bytemd-editor),
 .markdown-editor-wrapper :deep(.bytemd-preview) {
   height: 100%;
+  background: var(--md-surface);
 }
 
 .markdown-editor-wrapper :deep(.CodeMirror) {
   height: 100%;
   font-size: 14px;
+  color: var(--md-fg);
+  background: var(--md-surface);
+}
+
+/* ============ ByteMD / CodeMirror 跟随控制台深浅模式 ============ */
+.markdown-editor-wrapper :deep(.bytemd) {
+  color: var(--md-fg);
+  background-color: var(--md-surface);
+  border-color: var(--md-border);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-toolbar-icon) {
+  color: var(--md-fg-muted);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-toolbar-icon:hover) {
+  background-color: var(--md-surface-muted);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-toolbar-icon-active),
+.markdown-editor-wrapper :deep(.bytemd-toolbar-tab-active) {
+  color: var(--md-info);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-dropdown-title) {
+  color: var(--md-fg-secondary);
+  border-bottom-color: var(--md-border);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-dropdown-item:hover) {
+  background-color: var(--md-surface-muted);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-sidebar) {
+  border-left-color: var(--md-border);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-sidebar-close:hover),
+.markdown-editor-wrapper :deep(.bytemd-sidebar li:hover),
+.markdown-editor-wrapper :deep(.bytemd-status-right span:hover) {
+  color: var(--md-info);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-toc-active) {
+  color: var(--md-info);
+  background-color: var(--md-surface-muted);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-status) {
+  color: var(--md-fg-muted);
+  background: var(--md-surface-subtle);
+  border-top-color: var(--md-border);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-status-error) {
+  color: var(--md-danger);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-split .bytemd-preview) {
+  border-left-color: var(--md-border);
+}
+
+.markdown-editor-wrapper :deep(.CodeMirror-gutters) {
+  background-color: var(--md-surface-subtle);
+  border-right-color: var(--md-border);
+}
+
+.markdown-editor-wrapper :deep(.CodeMirror-linenumber) {
+  color: var(--md-fg-subtle);
+}
+
+.markdown-editor-wrapper :deep(.CodeMirror-cursor) {
+  border-left-color: var(--md-fg);
+}
+
+.markdown-editor-wrapper :deep(.CodeMirror-selected) {
+  background: var(--md-info-soft-hover);
+}
+
+.markdown-editor-wrapper :deep(.CodeMirror-focused .CodeMirror-selected) {
+  background: color-mix(in srgb, var(--md-info) 26%, transparent);
+}
+
+.markdown-editor-wrapper :deep(.CodeMirror-activeline-background) {
+  background: var(--md-surface-subtle);
+}
+
+.markdown-editor-wrapper :deep(.bytemd-editor .CodeMirror pre.CodeMirror-placeholder) {
+  color: var(--md-fg-subtle);
+}
+
+.markdown-editor-wrapper :deep(.cm-s-default .cm-header),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-def),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-link),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-attribute),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-atom),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-variable-2),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-variable-3),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-type) {
+  color: var(--md-info);
+}
+
+.markdown-editor-wrapper :deep(.cm-s-default .cm-quote),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-tag) {
+  color: var(--md-success);
+}
+
+.markdown-editor-wrapper :deep(.cm-s-default .cm-keyword),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-builtin) {
+  color: var(--md-purple);
+}
+
+.markdown-editor-wrapper :deep(.cm-s-default .cm-number) {
+  color: var(--md-warning);
+}
+
+.markdown-editor-wrapper :deep(.cm-s-default .cm-string),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-string-2),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-error),
+.markdown-editor-wrapper :deep(.cm-invalidchar) {
+  color: var(--md-danger);
+}
+
+.markdown-editor-wrapper :deep(.cm-s-default .cm-comment) {
+  color: var(--md-warning-ink);
+}
+
+.markdown-editor-wrapper :deep(.cm-s-default .cm-meta),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-qualifier),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-hr),
+.markdown-editor-wrapper :deep(.cm-s-default .cm-url) {
+  color: var(--md-fg-muted);
 }
 
 /* ============ 预览区排版（迁移自原 cherry 主题样式） ============ */
@@ -561,8 +717,8 @@ defineExpose({
     Arial, sans-serif;
   font-size: 15px;
   line-height: 1.8;
-  color: #2c3e50;
-  background: #ffffff;
+  color: var(--md-fg-secondary);
+  background: var(--md-surface);
   word-break: break-word;
 
   /* ---- 标题 ---- */
@@ -575,7 +731,7 @@ defineExpose({
     margin: 1em 0 0.8em;
     font-weight: 600;
     line-height: 1.4;
-    color: #1f2d3d;
+    color: var(--md-fg);
     position: relative;
   }
   h1 {
@@ -583,8 +739,8 @@ defineExpose({
     padding-bottom: 0.45em;
     background-image: linear-gradient(
       90deg,
-      rgba(76, 141, 255, 0.6),
-      rgba(76, 141, 255, 0.04)
+      color-mix(in srgb, var(--md-info) 60%, transparent),
+      color-mix(in srgb, var(--md-info) 4%, transparent)
     );
     background-repeat: no-repeat;
     background-position: left bottom;
@@ -595,9 +751,9 @@ defineExpose({
     padding-bottom: 0.4em;
     background-image: linear-gradient(
       90deg,
-      rgba(76, 141, 255, 0.45) 0%,
-      rgba(76, 141, 255, 0.12) 50%,
-      rgba(76, 141, 255, 0) 100%
+      color-mix(in srgb, var(--md-info) 45%, transparent) 0%,
+      color-mix(in srgb, var(--md-info) 12%, transparent) 50%,
+      transparent 100%
     );
     background-repeat: no-repeat;
     background-position: left bottom;
@@ -605,7 +761,7 @@ defineExpose({
   }
   h3 {
     font-size: 1.25em;
-    color: #1a2b3c;
+    color: var(--md-fg);
   }
   h4 {
     font-size: 1.1em;
@@ -615,7 +771,7 @@ defineExpose({
   }
   h6 {
     font-size: 0.9em;
-    color: #5a6b7f;
+    color: var(--md-fg-muted);
   }
   /* 标题装饰已改为底部的主题色渐变线，不再使用左侧竖条 */
 
@@ -627,18 +783,18 @@ defineExpose({
   /* ---- 加粗：主题蓝 ---- */
   strong {
     font-weight: 700;
-    color: #2f6fed;
+    color: var(--md-info);
   }
 
   /* ---- 链接 ---- */
   a {
-    color: #2f6fed;
+    color: var(--md-info);
     text-decoration: none;
     border-bottom: 1px solid transparent;
     transition: color 0.15s, border-color 0.15s;
   }
   a:hover {
-    color: #1d4ed8;
+    color: var(--md-info-ink);
     border-bottom-color: currentColor;
   }
 
@@ -647,8 +803,8 @@ defineExpose({
     padding: 2px 6px;
     border: none;
     border-radius: 4px;
-    background: #f0f4fa;
-    color: #d6336c;
+    background: var(--md-surface-muted);
+    color: var(--md-danger-ink);
     font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
     font-size: 0.88em;
   }
@@ -771,13 +927,27 @@ defineExpose({
   blockquote {
     margin: 1em 0;
     padding: 10px 16px;
-    border-left: 4px solid #4c8dff;
+    border-left: 4px solid var(--md-info);
     border-radius: 8px;
-    background: #f5f8ff;
-    color: #576a82;
+    background: var(--md-info-soft);
+    color: var(--md-fg-muted);
   }
   blockquote p {
     margin: 0.4em 0;
+  }
+
+  /* ---- 删除线 / 键盘按键 ---- */
+  del {
+    color: var(--md-fg-muted);
+  }
+  kbd {
+    padding: 0.15em 0.4em;
+    font-size: 0.85em;
+    color: var(--md-fg);
+    background: var(--md-surface-muted);
+    border: 1px solid var(--md-border-strong);
+    border-radius: 4px;
+    box-shadow: inset 0 -1px 0 var(--md-border-strong);
   }
 
   /* ---- 列表 ---- */
@@ -790,16 +960,16 @@ defineExpose({
     margin: 0.3em 0;
   }
   ul > li::marker {
-    color: #4c8dff;
+    color: var(--md-info);
   }
   ol > li::marker {
-    color: #4c8dff;
+    color: var(--md-info);
     font-weight: 600;
   }
   /* 任务清单 */
   input[type="checkbox"] {
     margin-right: 6px;
-    accent-color: #4c8dff;
+    accent-color: var(--md-info);
   }
 
   /* ---- 表格 ----
@@ -814,15 +984,15 @@ defineExpose({
     font-size: 0.95em;
     border-collapse: separate;
     border-spacing: 0;
-    border: 1px solid #e3e8ef;
+    border: 1px solid var(--md-border);
     border-radius: 8px;
     overflow: hidden;
   }
   th,
   td {
     padding: 8px 12px;
-    border-bottom: 1px solid #e3e8ef;
-    border-right: 1px solid #e3e8ef;
+    border-bottom: 1px solid var(--md-border);
+    border-right: 1px solid var(--md-border);
     text-align: left;
   }
   th:last-child,
@@ -833,15 +1003,15 @@ defineExpose({
     border-bottom: none;
   }
   th {
-    background: #f3f6fb;
+    background: var(--md-surface-muted);
     font-weight: 600;
-    color: #1f2d3d;
+    color: var(--md-fg);
   }
   tbody tr:nth-child(even) {
-    background: #fafbfd;
+    background: var(--md-surface-subtle);
   }
   tbody tr:hover {
-    background: #f0f6ff;
+    background: var(--md-info-soft);
   }
 
   /* ---- 图片 ---- */
@@ -859,7 +1029,7 @@ defineExpose({
     margin: 1.6em 0;
     border: none;
     height: 1px;
-    background: linear-gradient(90deg, transparent, #d7dee8, transparent);
+    background: linear-gradient(90deg, transparent, var(--md-border), transparent);
   }
 
   /* ---- mermaid 图 ---- */

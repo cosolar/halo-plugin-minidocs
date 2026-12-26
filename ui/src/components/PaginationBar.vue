@@ -96,24 +96,24 @@ function onSizeChange(event: Event) {
   height: 2rem;
   padding: 0;
   margin: 0;
-  color: #4b5563;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
+  color: var(--md-fg-secondary);
+  background: var(--md-surface);
+  border: 1px solid var(--md-border);
   border-radius: 0.375rem;
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .pagination-bar-arrow:hover:not(:disabled) {
-  background: #f3f4f6;
-  border-color: #d1d5db;
-  color: #111827;
+  background: var(--md-surface-muted);
+  border-color: var(--md-border-strong);
+  color: var(--md-fg);
 }
 
 .pagination-bar-arrow:disabled {
-  color: #d1d5db;
-  background: #f9fafb;
-  border-color: #e5e7eb;
+  color: var(--md-fg-subtle);
+  background: var(--md-surface-subtle);
+  border-color: var(--md-border);
   cursor: not-allowed;
 }
 
@@ -126,9 +126,9 @@ function onSizeChange(event: Event) {
   padding: 0 0.75rem;
   font-size: 0.875rem;
   font-weight: 500;
-  color: #374151;
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
+  color: var(--md-fg-secondary);
+  background: var(--md-surface-subtle);
+  border: 1px solid var(--md-border);
   border-radius: 0.375rem;
   user-select: none;
 }
@@ -138,7 +138,7 @@ function onSizeChange(event: Event) {
   align-items: center;
   gap: 0.5rem;
   font-size: 0.875rem;
-  color: #6b7280;
+  color: var(--md-fg-muted);
 }
 
 .pagination-bar-select {
@@ -146,9 +146,9 @@ function onSizeChange(event: Event) {
   height: 2rem;
   padding: 0 1.75rem 0 0.75rem;
   font-size: 0.875rem;
-  color: #374151;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
+  color: var(--md-fg-secondary);
+  background: var(--md-surface);
+  border: 1px solid var(--md-border);
   border-radius: 0.375rem;
   appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239ca3af' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
@@ -159,8 +159,8 @@ function onSizeChange(event: Event) {
 
 .pagination-bar-select:focus {
   outline: none;
-  border-color: #3b82f6;
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.15);
+  border-color: var(--md-info);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-info) 15%, transparent);
 }
 
 .pagination-bar-size-label {

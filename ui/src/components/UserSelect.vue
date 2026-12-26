@@ -139,7 +139,7 @@ loadUsers();
     <Transition name="dropdown">
       <div v-show="open" ref="dropdownRef" class="user-select-dropdown">
         <div class="user-select-search">
-          <IconSearch class="h-4 w-4 text-gray-400" />
+          <IconSearch class="h-4 w-4 text-[var(--md-fg-subtle)]" />
           <input
             v-model="keyword"
             type="text"
@@ -200,21 +200,21 @@ loadUsers();
   gap: 0.5rem;
   min-height: 2.5rem;
   padding: 0.5rem 0.75rem;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--md-border);
   border-radius: 0.5rem;
-  background: #ffffff;
+  background: var(--md-surface);
   cursor: pointer;
   transition: all 0.2s ease;
 }
 
 .user-select-trigger:hover {
-  border-color: #d1d5db;
+  border-color: var(--md-border-strong);
 }
 
 .user-select-trigger:focus-within,
 .user-select-open .user-select-trigger {
-  border-color: #3b82f6;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+  border-color: var(--md-info);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-info) 10%, transparent);
 }
 
 .user-select-tags {
@@ -226,7 +226,7 @@ loadUsers();
 }
 
 .user-select-placeholder {
-  color: #9ca3af;
+  color: var(--md-fg-subtle);
   font-size: 0.875rem;
 }
 
@@ -236,9 +236,9 @@ loadUsers();
   gap: 0.25rem;
   padding: 0.125rem 0.5rem;
   font-size: 0.75rem;
-  color: #374151;
-  background: #f3f4f6;
-  border: 1px solid #e5e7eb;
+  color: var(--md-fg-secondary);
+  background: var(--md-surface-muted);
+  border: 1px solid var(--md-border);
   border-radius: 0.375rem;
 }
 
@@ -250,18 +250,18 @@ loadUsers();
   margin: 0;
   border: none;
   background: transparent;
-  color: #9ca3af;
+  color: var(--md-fg-subtle);
   cursor: pointer;
 }
 
 .user-select-tag-remove:hover {
-  color: #4b5563;
+  color: var(--md-fg-secondary);
 }
 
 .user-select-arrow {
   width: 1rem;
   height: 1rem;
-  color: #9ca3af;
+  color: var(--md-fg-subtle);
   flex-shrink: 0;
 }
 
@@ -274,8 +274,8 @@ loadUsers();
   display: flex;
   flex-direction: column;
   max-height: 320px;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
+  background: var(--md-surface);
+  border: 1px solid var(--md-border);
   border-radius: 0.5rem;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
   overflow: hidden;
@@ -286,7 +286,7 @@ loadUsers();
   align-items: center;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
-  border-bottom: 1px solid #f3f4f6;
+  border-bottom: 1px solid var(--md-border);
 }
 
 .user-select-search input {
@@ -294,19 +294,19 @@ loadUsers();
   border: none;
   outline: none;
   font-size: 0.875rem;
-  color: #374151;
+  color: var(--md-fg-secondary);
   background: transparent;
 }
 
 .user-select-search input::placeholder {
-  color: #9ca3af;
+  color: var(--md-fg-subtle);
 }
 
 .user-select-status {
   padding: 1rem;
   text-align: center;
   font-size: 0.875rem;
-  color: #6b7280;
+  color: var(--md-fg-muted);
 }
 
 .user-select-options {
@@ -327,13 +327,13 @@ loadUsers();
 
 .user-select-option:hover,
 .user-select-option.selected {
-  background: #f3f4f6;
+  background: var(--md-surface-muted);
 }
 
 .user-select-option input[type="checkbox"] {
   width: 1rem;
   height: 1rem;
-  accent-color: #3b82f6;
+  accent-color: var(--md-info);
   cursor: pointer;
 }
 
@@ -343,7 +343,7 @@ loadUsers();
   border-radius: 9999px;
   overflow: hidden;
   flex-shrink: 0;
-  background: #f3f4f6;
+  background: var(--md-surface-muted);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -358,7 +358,7 @@ loadUsers();
 .user-select-avatar-default {
   font-size: 0.75rem;
   font-weight: 600;
-  color: #6b7280;
+  color: var(--md-fg-muted);
 }
 
 .user-select-info {
@@ -370,7 +370,7 @@ loadUsers();
 
 .user-select-name {
   font-size: 0.875rem;
-  color: #111827;
+  color: var(--md-fg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -378,7 +378,7 @@ loadUsers();
 
 .user-select-username {
   font-size: 0.75rem;
-  color: #9ca3af;
+  color: var(--md-fg-subtle);
 }
 
 .dropdown-enter-active,
